@@ -1,0 +1,14 @@
+# 비밀 키 — 절대 올리지 않음
+.streamlit/secrets.toml
+.env
+
+# 파이썬 캐시·실행 결과
+__pycache__/
+*.pyc
+output/
+
+# 제출물(보고서·PPT·발표 가이드)은 로컬에만 보관
+*.docx
+*.pptx
+TermProject_*.pdf
+~$*

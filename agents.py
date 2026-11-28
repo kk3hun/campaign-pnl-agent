@@ -1,0 +1,418 @@
+"""세 에이전트와 반려 루프.
+
+    ① 진단 에이전트   : diagnosis.py 계산 결과 → 진단 코멘트(2~3줄)
+    ② 마케터 에이전트 : 진단 결과(+반려 피드백) → STP·가설 페르소나·캠페인안·문구
+                        Claude 모드에서는 손익 엔진을 '도구'로 직접 돌려 보고(simulate_campaign) 가장 나은 안을 제출(submit_campaign)
+    ③ CFO 에이전트    : finance.py 캠페인 전후 손익 비교 → 통과/반려 사유 문장
+                        (판정은 코드가 다시 계산. AI가 숫자를 바꾸거나 판정을 뒤집을 수 없음)
+
+입력 규칙(마케터가 숫자로 통과를 만들어 내지 못하게 코드에서 강제):
+    - 캠페인 광고비는 기본값으로 고정(0억으로 비용을 지울 수 없음)
+    - 할인율은 정책 범위 3~10%(체험행사는 0)
+    - 재제안 시 예상 증가율은 직전 안보다 올릴 수 없음
+    - 알림 문구는 90자 이내(넘으면 다시 쓰게 하고, 그래도 넘으면 잘라 냄)
+
+ANTHROPIC_API_KEY가 있으면 Claude로, 없으면 규칙 기반으로 같은 형식을 만듦.
+Claude 호출은 지수 백오프로 2회 재시도하고, 그래도 실패하면 그 단계만 규칙 기반으로 대체(로그에 '대체됨').
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from typing import Callable, Literal
+
+from pydantic import BaseModel, Field, ValidationError
+
+from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
+from diagnosis import Diagnosis
+from finance import Assumptions, CampaignInput, evaluate, growth_caps, summarize_for_llm
+
+BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트", "체험행사"]
+COPY_MAX = FIN["copy_max_len"]
+
+
+# ── 에이전트 사이에 주고받는 형식 ─────────────────────────────
+class DiagComment(BaseModel):
+    상품군: str
+    진단코멘트: str = Field(description="2~3문장. 숫자는 입력값만 인용")
+
+
+class DiagOutput(BaseModel):
+    전체요약: str
+    코멘트: list[DiagComment]
+
+
+class Persona(BaseModel):
+    이름: str
+    나이: int
+    직업: str
+    쇼핑습관: str
+    안사는이유: str
+    반응할혜택: str
+
+
+class STP(BaseModel):
+    세분화: str = Field(description="연령대·고객 등급(우수/일반)·방문 목적·구매 빈도 축으로")
+    타깃: str
+    포지셔닝: str
+
+
+class Campaign(BaseModel):
+    캠페인명: str
+    대상상품군: str
+    진단원인: Literal["구매건수", "구매단가"]
+    캠페인방향: str = Field(description="건수 문제면 방문 유도, 단가 문제면 객단가 상승")
+    stp: STP
+    가설페르소나: Persona
+    혜택유형: BenefitType
+    할인율_퍼센트: float = Field(description="명목 할인율·혜택 비율(%), 3~10. 체험행사는 0")
+    예상매출증가율_퍼센트: float = Field(description="캠페인을 안 했을 때 대비 판매량 증가율(%)")
+    마케팅비용_억원: float = Field(description="캠페인 광고비. 코드에서 기본값으로 고정됨")
+    기간: str
+    채널: str
+    문구: str = Field(description="알림톡·앱 푸시 문구, 90자 이내, 백화점다운 톤")
+    수정내역: str = Field(default="", description="재제안이면 CFO 피드백을 어떻게 반영했는지")
+
+
+class CFOOutput(BaseModel):
+    판정사유: str = Field(description="재무팀 시각으로 3~4문장. 엔진 판정을 그대로 따름")
+    마케터에게: str = Field(description="반려면 고칠 칸과 이유, 통과면 실행 시 주의점")
+
+
+# ── Claude 호출 (재시도·사용량 기록) ──────────────────────────────
+def _get_api_key() -> str | None:
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if key:
+        return key
+    try:
+        import streamlit as st
+        return st.secrets.get("ANTHROPIC_API_KEY")
+    except Exception:
+        return None
+
+
+class LLM:
+    def __init__(self, api_key: str | None = None, model: str = MODEL, client=None, retries: int = 2, backoff: float = 1.0):
+        if client is None:
+            import anthropic
+            client = anthropic.Anthropic(api_key=api_key, max_retries=0)   # 재시도는 아래에서 직접
+        self.client, self.model, self.retries, self.backoff = client, model, retries, backoff
+        self.calls: list[dict] = []
+
+    def _with_retry(self, stage: str, fn: Callable):
+        last = None
+        for attempt in range(self.retries + 1):
+            t0 = time.time()
+            try:
+                resp = fn()
+                u = getattr(resp, "usage", None)
+                self.calls.append({"단계": stage, "시도": attempt + 1, "초": round(time.time() - t0, 2),
+                                   "입력토큰": getattr(u, "input_tokens", None), "출력토큰": getattr(u, "output_tokens", None), "결과": "성공"})
+                return resp
+            except Exception as e:  # noqa: BLE001
+                last = e
+                self.calls.append({"단계": stage, "시도": attempt + 1, "초": round(time.time() - t0, 2),
+                                   "입력토큰": None, "출력토큰": None, "결과": f"실패: {type(e).__name__}"})
+                if attempt < self.retries:
+                    time.sleep(self.backoff * (2 ** attempt))
+        raise last
+
+    def ask(self, stage: str, system: str, user: str, schema: type[BaseModel]) -> BaseModel:
+        def call():
+            return self.client.messages.parse(model=self.model, max_tokens=8000, system=system,
+                                              messages=[{"role": "user", "content": user}],
+                                              output_format=schema, output_config={"effort": EFFORT})
+        resp = self._with_retry(stage, call)
+        if resp.parsed_output is None:
+            raise RuntimeError(f"구조화 출력 실패 (stop_reason={resp.stop_reason})")
+        return resp.parsed_output
+
+    def propose_with_tools(self, system: str, user: str, simulate: Callable[[dict], dict], max_turns: int = 6) -> Campaign:
+        """⑧ 마케터가 손익 엔진을 도구로 직접 써 보고 가장 나은 안을 제출."""
+        tools = [
+            {"name": "simulate_campaign",
+             "description": "캠페인 조건으로 손익 엔진을 돌려 판정·2개월 증분 영업이익·증가율 상한·본전 증가율을 받는다. 제출 전에 여러 안을 비교할 때 쓴다.",
+             "input_schema": {"type": "object", "properties": {
+                 "혜택유형": {"type": "string", "enum": list(BENEFITS)},
+                 "할인율_퍼센트": {"type": "number"}, "예상매출증가율_퍼센트": {"type": "number"}},
+                 "required": ["혜택유형", "할인율_퍼센트", "예상매출증가율_퍼센트"]}},
+            {"name": "submit_campaign", "description": "최종 캠페인안을 제출한다. 반드시 마지막에 한 번 호출.",
+             "input_schema": Campaign.model_json_schema()},
+        ]
+        messages = [{"role": "user", "content": user}]
+        for turn in range(max_turns):
+            resp = self._with_retry(f"마케터(도구 {turn + 1})", lambda: self.client.messages.create(
+                model=self.model, max_tokens=8000, system=system, tools=tools, messages=messages,
+                output_config={"effort": EFFORT}))
+            messages.append({"role": "assistant", "content": resp.content})
+            results = []
+            for block in resp.content:
+                if getattr(block, "type", None) != "tool_use":
+                    continue
+                if block.name == "submit_campaign":
+                    try:
+                        return Campaign.model_validate(block.input)
+                    except ValidationError as e:
+                        results.append({"type": "tool_result", "tool_use_id": block.id, "is_error": True,
+                                        "content": f"형식 오류: {e.errors()[:3]}"})
+                elif block.name == "simulate_campaign":
+                    try:
+                        out = simulate(block.input)
+                        results.append({"type": "tool_result", "tool_use_id": block.id, "content": json.dumps(out, ensure_ascii=False)})
+                    except Exception as e:  # noqa: BLE001
+                        results.append({"type": "tool_result", "tool_use_id": block.id, "is_error": True, "content": str(e)})
+            if not results:
+                messages.append({"role": "user", "content": "submit_campaign 도구로 최종안을 제출해."})
+            else:
+                messages.append({"role": "user", "content": results})
+        raise RuntimeError("마케터가 최종안을 제출하지 않음")
+
+
+SYS_DIAG = """너는 {company} 재무팀의 매출 진단 담당이다.
+코드가 계산한 진단표를 읽고 상품군별 진단 코멘트를 2~3문장으로 쓴다.
+- 숫자는 입력에 있는 값만 인용하고 새 숫자를 만들지 않는다.
+- 부진은 '전체 대비 격차 ÷ 상대변동성(z) ≥ 1'로 판정됐다. z와 우선순위 점수를 근거로 쓴다.
+- 원인근거가 매입PC 구매 현황이면 그 수치로 원인을 단정하고, 백화점 전체 기준이면 '원인 가설'로 표현한다.
+- 한국어 개조식(~함)으로 짧게."""
+
+SYS_MKT = """너는 {company} 마케터다. 멤버십 포인트는 {point}. 진단 결과를 받아 STP·가설 페르소나·캠페인안·알림 문구를 만든다.
+규칙:
+- 세분화 축: 연령대, 고객 등급(우수·일반), 방문 목적(선물·자기소비·생필품), 구매 빈도.
+- 페르소나 항목: 이름, 나이, 직업, 쇼핑 습관, 이 상품군을 안 사는 이유, 반응할 혜택. 고객 데이터가 없으므로 상품군 특성 기반 '가설'이다.
+- 캠페인 방향: 원인이 구매건수면 '더 오게 만드는'(방문 유도), 구매단가면 '더 사게 만드는'(객단가 상승) 캠페인.
+- 혜택: 공동판촉할인(가격할인, 할인 차액 협력사와 50:50 → 적용 M/G 하락)·에누리쿠폰·카드청구할인·사은행사·포인트(매출차감)·체험행사(비할인형, 할인율 0).
+- 할인율 3~10%. 예상 증가율은 세 상한(일괄 20%, 상품군 변동성×2, 혜택 반응계수×혜택률) 이하여야 하며 simulate_campaign 결과의 '증가율상한'을 참고한다.
+- 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
+- 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중한 톤.
+- 제출 전에 simulate_campaign으로 2~3개 안을 비교하고, 2개월 증분 영업이익이 가장 크면서 통과하는 안을 submit_campaign으로 제출한다.
+- CFO 피드백이 있으면 '고칠 칸'을 반영하고 수정내역에 적는다."""
+
+SYS_CFO = """너는 {company} 재무팀 CFO 검토 담당이다.
+손익 엔진이 MD 손익 기준으로 만든 '캠페인 전후 손익 비교표'와 2개월 보정(다음 달 앞당김·타 상품군 잠식), 흑자 확률을 읽고 판정 사유를 쓴다.
+- 판정(통과/반려)은 엔진이 이미 정했다(2개월 증분 영업이익 ≥ 0, 예상 증가율 ≤ 세 상한). 뒤집지 않는다.
+- 숫자는 입력값만 인용한다. 무엇 때문에 영업이익이 늘거나 줄었는지를 2~3문장으로.
+- 반려면 '고칠 칸, 현재값 → 권장값, 이유'를 마케터가 바로 고칠 수 있게 쓴다."""
+
+
+# ── 입력 규칙 (① 우회 차단) ─────────────────────────────────────
+def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions) -> tuple[Campaign, list[str]]:
+    c = camp.model_copy(deep=True)
+    notes = []
+    fixed = A.marketing_cost
+    if abs(c.마케팅비용_억원 - fixed) > 1e-9:
+        notes.append(f"광고비 {c.마케팅비용_억원:g}억 → 기준 {fixed:g}억(고정)")
+        c.마케팅비용_억원 = fixed
+    if c.혜택유형 == "체험행사":
+        if c.할인율_퍼센트:
+            notes.append("체험행사는 할인율 0")
+        c.할인율_퍼센트 = 0.0
+    else:
+        lo, hi = A.discount_min * 100, A.discount_max * 100
+        if not lo <= c.할인율_퍼센트 <= hi:
+            clamped = min(max(c.할인율_퍼센트, lo), hi)
+            notes.append(f"할인율 {c.할인율_퍼센트:g}% → 정책 범위 {clamped:g}%")
+            c.할인율_퍼센트 = clamped
+    if prev is not None and c.예상매출증가율_퍼센트 > prev.예상매출증가율_퍼센트 + 1e-9:
+        notes.append(f"예상 증가율 {c.예상매출증가율_퍼센트:g}% → 직전 안 {prev.예상매출증가율_퍼센트:g}% 이하로")
+        c.예상매출증가율_퍼센트 = prev.예상매출증가율_퍼센트
+    if c.예상매출증가율_퍼센트 < 0:
+        c.예상매출증가율_퍼센트 = 0.0
+    if len(c.문구) > COPY_MAX:
+        notes.append(f"문구 {len(c.문구)}자 → {COPY_MAX}자로 줄임")
+        c.문구 = c.문구[:COPY_MAX - 1] + "…"
+    if notes:
+        c.수정내역 = "; ".join([x for x in [c.수정내역, "입력 규칙: " + ", ".join(notes)] if x])
+    return c, notes
+
+
+# ── 오프라인(규칙 기반) 에이전트 ───────────────────────────────
+PERSONA_LIB = {
+    "가정용품": Persona(이름="김지현", 나이=38, 직업="맞벌이 회사원(초등생 자녀)", 쇼핑습관="가전·리빙은 온라인 최저가 비교 후 구매",
+                     안사는이유="같은 제품이면 온라인이 더 싸다고 생각함", 반응할혜택="구매 금액대별 사은품·직접 써 보는 체험"),
+    "아동스포츠": Persona(이름="박서윤", 나이=36, 직업="초등생 학부모·프리랜서", 쇼핑습관="주말 가족 방문 때 아이 옷·운동화 구매",
+                      안사는이유="아이가 금방 커서 비싼 옷은 아깝다고 느낌", 반응할혜택="세트 구매 할인·키즈 체험 클래스"),
+    "잡화": Persona(이름="이수민", 나이=32, 직업="IT 기업 직장인", 쇼핑습관="SNS에서 본 가방·슈즈를 매장에서 확인 후 구매",
+                  안사는이유="신상품 소식을 늦게 알거나 구매 동기가 약함", 반응할혜택="신상품 선공개·금액대별 사은품"),
+    "여성정장": Persona(이름="최유진", 나이=35, 직업="금융권 직장인", 쇼핑습관="출근복은 주로 온라인에서 구매",
+                     안사는이유="매장 방문 시간이 없고 정장 수요가 줄어듦", 반응할혜택="주말 방문 할인·수선 무료"),
+    "남성의류": Persona(이름="정민호", 나이=42, 직업="대기업 차장", 쇼핑습관="시즌마다 한 번 몰아서 아우터·정장 구매",
+                     안사는이유="필요할 때만 사고 매장 방문이 번거로움", 반응할혜택="구매 금액대별 사은품·포인트 적립"),
+}
+DEFAULT_PERSONA = Persona(이름="한도윤", 나이=40, 직업="회사원", 쇼핑습관="주말 백화점 방문", 안사는이유="필요성을 못 느낌",
+                          반응할혜택="금액대별 사은품")
+EXPERIENCE = {"가정용품": "리빙 쿠킹·인테리어 클래스", "잡화": "슈즈·백 퍼스널 스타일링 클래스", "아동스포츠": "키즈 스포츠 체험존",
+              "남성의류": "맞춤 수트 피팅 체험", "여성정장": "출근룩 스타일링 클래스"}
+
+
+def offline_diag(diag: Diagnosis) -> DiagOutput:
+    out = []
+    for t in diag.targets:
+        txt = (f"최근 3개월 평균 {t['최근3개월증감률_상품군']:+.1f}%로 백화점 전체({t['최근3개월증감률_전체']:+.1f}%)보다 "
+               f"{t['최근3개월증감률_전체'] - t['최근3개월증감률_상품군']:.1f}%p 낮고, 평소 오르내리는 폭의 {t.get('부진z', 0):.2f}배만큼 뒤처져 부진(추세 {t['추세']}). "
+               f"매출 비중 {t['매출비중']:.1f}%로 우선순위 점수 {t['우선순위점수']:.1f}. "
+               f"원인은 {t['원인가설']} 둔화({t.get('원인근거', '백화점 전체 기준')}).")
+        out.append(DiagComment(상품군=t["대상상품군"], 진단코멘트=txt))
+    causes = ", ".join(f"{t['대상상품군']} {t['원인가설']}" for t in diag.targets)
+    pc_based = any(str(t.get("원인근거", "")).startswith("매입PC") for t in diag.targets)
+    summary = (f"최근 3개월({diag.window_months[0]}~{diag.window_months[-1]}) 백화점 전체 {diag.total_avg:+.1f}% "
+               f"(구매건수 {diag.count_avg:+.1f}% · 구매단가 {diag.price_avg:+.1f}%). "
+               f"부진(평소보다 크게 뒤처진 곳) 원인{'(매입PC 구매 현황 기준)' if pc_based else '(백화점 전체 기준 가설)'}: {causes}. "
+               f"주의 상품군: {', '.join(diag.watch) or '없음'}.")
+    return DiagOutput(전체요약=summary, 코멘트=out)
+
+
+def _copy(company, cat, cause, bt, d):
+    hook = "30만 원 이상 구매 시" if cause == "구매단가" else "주말 매장 방문 고객"
+    if bt == "체험행사":
+        return f"[{company}] {cat} {EXPERIENCE.get(cat, '체험 클래스')} 오픈! 이번 달 매장에서 직접 경험해 보세요."
+    if bt == "사은행사":
+        return f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. 이번 달 매장에서 만나보세요."
+    label = {"공동판촉할인": "할인", "에누리쿠폰": "할인 쿠폰", "카드청구할인": "카드 청구 할인", "포인트": "포인트 추가 적립"}[bt]
+    return f"[{company}] {cat} {hook} {d:g}% {label}! 이번 달 매장에서 만나보세요."
+
+
+def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dict] | None = None,
+                     company: str = DEFAULT_COMPANY) -> Campaign:
+    cat, cause = target["대상상품군"], target["원인가설"]
+    persona = PERSONA_LIB.get(cat, DEFAULT_PERSONA)
+    direction = "객단가 상승(더 사게 만들기)" if cause == "구매단가" else "방문 유도(더 오게 만들기)"
+    if prev is None:   # 첫 제안: 도구 없이 흔히 내는 '10% 할인, 15% 증가' 안
+        return Campaign(
+            캠페인명=f"{cat} 가을 {('업그레이드 위크' if cause == '구매단가' else '주말 방문 페스타')}",
+            대상상품군=cat, 진단원인=cause, 캠페인방향=direction,
+            stp=STP(세분화="연령대(30~40대) × 고객 등급(우수/일반) × 방문 목적(자기소비/선물)",
+                    타깃=f"{persona.나이 // 10 * 10}대 {persona.직업.split('(')[0]}, 일반 등급 고객",
+                    포지셔닝="온라인보다 '직접 보고 더 좋은 것을 사는' 백화점 경험"),
+            가설페르소나=persona, 혜택유형="공동판촉할인", 할인율_퍼센트=10.0, 예상매출증가율_퍼센트=15.0,
+            마케팅비용_억원=FIN["marketing_cost"], 기간="1개월", 채널="알림톡·앱 푸시",
+            문구=_copy(company, cat, cause, "공동판촉할인", 10))
+    new = prev.model_copy(deep=True)
+    notes = []
+    for f in fixes or []:
+        if f["칸"] == "혜택 유형" and f["권장값"] in BENEFITS:
+            notes.append(f"혜택 유형 {new.혜택유형} → {f['권장값']}")
+            new.혜택유형 = f["권장값"]
+            if new.혜택유형 == "체험행사":
+                new.할인율_퍼센트 = 0.0
+                new.캠페인명 = f"{cat} {EXPERIENCE.get(cat, '체험 클래스')}"
+        elif f["칸"] == "할인율·혜택 비율":
+            notes.append(f"혜택률 {new.할인율_퍼센트:g}% → {f['권장값'] * 100:g}%")
+            new.할인율_퍼센트 = round(f["권장값"] * 100, 1)
+        elif f["칸"] == "예상 매출 증가율":
+            notes.append(f"예상 증가율 {new.예상매출증가율_퍼센트:g}% → {f['권장값'] * 100:g}%")
+            new.예상매출증가율_퍼센트 = round(f["권장값"] * 100, 2)
+    new.문구 = _copy(company, cat, new.진단원인, new.혜택유형, new.할인율_퍼센트)
+    new.수정내역 = "; ".join(notes)
+    return new
+
+
+def offline_cfo(ev: dict) -> CFOOutput:
+    v, c = ev["summary"], ev["campaign"]
+    mg = f", 적용 M/G {v['적용MG']:.1%}" if v["처리"] == "M/G조정" else ""
+    base = (f"{c['category']} {c['benefit_type']} {c['discount']:.1%}{mg}, 예상 증가율 {c['growth']:.1%}(상한 {v['증가율상한']:.1%}) 기준 "
+            f"{v['결론']} 영업이익이 늘 확률 {v['흑자확률']:.0%}.")
+    if ev["verdict"] == "반려":
+        failed = [x["기준"] for x in ev["checks"] if not x["통과"]]
+        msg = "; ".join(f"{f['칸']}: {_fmt(f['현재값'])} → {_fmt(f['권장값'])} ({f['이유']})" for f in ev["fixes"])
+        return CFOOutput(판정사유=base + f" 미달: {', '.join(failed)}.", 마케터에게=msg)
+    return CFOOutput(판정사유=base, 마케터에게="계획대로 진행. 종료 후 '실적입력' 시트에 실제 증가율·사용률을 넣어 예측과 비교·보정.")
+
+
+def _fmt(v):
+    if isinstance(v, float):
+        return "∞" if v != v or v == float("inf") else f"{v:.1%}"
+    return str(v)
+
+
+# ── 오케스트레이터 ─────────────────────────────────────────
+def to_input(c: Campaign) -> CampaignInput:
+    return CampaignInput(name=c.캠페인명, category=c.대상상품군, benefit_type=c.혜택유형,
+                         discount=c.할인율_퍼센트 / 100, growth=c.예상매출증가율_퍼센트 / 100,
+                         marketing_cost=c.마케팅비용_억원)
+
+
+def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, max_rejections: int | None = None,
+                 log=print, company: str = DEFAULT_COMPANY, client=None) -> dict:
+    max_rej = FIN["max_rejections"] if max_rejections is None else max_rejections
+    key = _get_api_key()
+    use_llm = (bool(key) if use_llm is None else (use_llm and bool(key))) or client is not None
+    llm = LLM(key, client=client, backoff=0.0 if client is not None else 1.0) if use_llm else None
+    mode = f"Claude ({MODEL})" if llm else "오프라인 규칙 기반"
+    fmt = {"company": company, "point": COMPANIES.get(company, {}).get("point", "포인트")}
+    sys_diag, sys_mkt, sys_cfo = SYS_DIAG.format(**fmt), SYS_MKT.format(**fmt), SYS_CFO.format(**fmt)
+    fallbacks: list[str] = []
+    log(f"실행 모드: {mode}")
+
+    def try_llm(stage, fn, offline):
+        if not llm:
+            return offline()
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            fallbacks.append(f"{stage}: {type(e).__name__} → 규칙 기반으로 대체됨")
+            log(f"  ⚠ {stage} Claude 호출 실패 → 규칙 기반으로 대체됨 ({type(e).__name__})")
+            return offline()
+
+    # ① 진단 코멘트
+    d_out = try_llm("① 진단", lambda: llm.ask("① 진단", sys_diag, "진단표(JSON):\n" + json.dumps({
+        "기간": diag.window_months, "전체평균": round(diag.total_avg, 2), "구매건수평균": round(diag.count_avg, 2),
+        "구매단가평균": round(diag.price_avg, 2), "주의": diag.watch, "대상": diag.targets}, ensure_ascii=False, default=str), DiagOutput),
+        lambda: offline_diag(diag))
+    comments = {c.상품군: c.진단코멘트 for c in d_out.코멘트}
+    for t in diag.targets:
+        t["진단코멘트"] = comments.get(t["대상상품군"], "")
+    log("① 진단 완료: " + ", ".join(t["대상상품군"] for t in diag.targets))
+
+    results = []
+    for t in diag.targets:
+        vol = t.get("상대변동성")
+        rounds, prev, fixes = [], None, None
+
+        def simulate(inp: dict, _t=t, _vol=vol):
+            ci = CampaignInput("시뮬레이션", _t["대상상품군"], inp["혜택유형"], float(inp["할인율_퍼센트"]) / 100,
+                               float(inp["예상매출증가율_퍼센트"]) / 100, A.marketing_cost)
+            ev = evaluate(ci, A, _vol, simulate_runs=300)
+            s = ev["summary"]
+            return {"판정": ev["verdict"], "2개월증분영업이익_억": round(s["증분영업이익_2개월"], 2),
+                    "증가율상한_퍼센트": round(s["증가율상한"] * 100, 2), "본전증가율_퍼센트": round(s["손익분기증가율"] * 100, 2)
+                    if s["손익분기증가율"] != float("inf") else None, "흑자확률": round(s["흑자확률"], 2)}
+
+        for rnd in range(max_rej + 1):
+            # ② 마케터
+            prompt = "진단 결과(JSON):\n" + json.dumps(t, ensure_ascii=False, default=str)
+            if prev is not None:
+                prompt += ("\n\n직전 캠페인안:\n" + prev.model_dump_json() + "\n\nCFO 반려 피드백(고칠 칸):\n" +
+                           json.dumps(fixes, ensure_ascii=False, default=str) + "\n\n피드백을 반영해 다시 작성해.")
+            camp = try_llm(f"② 마케터 {t['대상상품군']} {rnd + 1}안",
+                           lambda: llm.propose_with_tools(sys_mkt, prompt, simulate),
+                           lambda: offline_marketer(t, prev, fixes, company))
+            camp.대상상품군 = t["대상상품군"]
+            if llm and len(camp.문구) > COPY_MAX:   # 문구 길이: 한 번 다시 쓰게 함
+                try:
+                    camp = llm.ask("② 문구 재작성", sys_mkt, f"아래 캠페인의 문구가 {len(camp.문구)}자다. {COPY_MAX}자 이내로 고쳐 같은 형식으로 다시 내.\n"
+                                   + camp.model_dump_json(), Campaign)
+                    camp.대상상품군 = t["대상상품군"]
+                except Exception:  # noqa: BLE001
+                    pass
+            camp, _ = enforce_rules(camp, prev, A)
+            # ③ 엔진 계산(판정은 코드) → CFO 문장
+            ev = evaluate(to_input(camp), A, vol)
+            cfo = try_llm(f"③ CFO {t['대상상품군']} {rnd + 1}안",
+                          lambda: llm.ask("③ CFO", sys_cfo, "검증 결과(JSON):\n" + json.dumps(summarize_for_llm(ev), ensure_ascii=False, default=str),
+                                          CFOOutput),
+                          lambda: offline_cfo(ev))
+            rounds.append({"round": rnd + 1, "campaign": camp, "eval": ev, "cfo": cfo})
+            log(f"  {t['대상상품군']} {rnd + 1}안: {camp.혜택유형} {camp.할인율_퍼센트:g}% / 증가율 {camp.예상매출증가율_퍼센트:g}% → {ev['verdict']}")
+            if ev["verdict"] != "반려":
+                break
+            prev, fixes = camp, ev["fixes"]
+            if fixes and fixes[0]["권장값"] == "캠페인 보류":
+                break
+        final = rounds[-1]
+        passed = final["eval"]["verdict"] != "반려"
+        results.append({"target": t, "rounds": rounds, "passed": passed,
+                        "conclusion": (f"{final['eval']['verdict']} ({len(rounds)}안)" if passed else
+                                       "할인형·체험형 모두 손익 미달 → 캠페인 보류")})
+    return {"mode": mode, "company": company, "diag_summary": d_out.전체요약, "results": results,
+            "llm_log": llm.calls if llm else [], "fallbacks": fallbacks}

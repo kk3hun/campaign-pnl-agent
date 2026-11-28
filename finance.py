@@ -1,0 +1,409 @@
+"""③ 손익 검증 엔진 — 숫자는 여기서 계산하고, AI는 결과를 읽고 설명만 함.
+
+MD 손익 관리 기준으로 '캠페인 전(평상시 월) vs 캠페인 후(캠페인 월)' 손익을 비교하고, 다음 달까지 본 2개월 영업이익으로 판정한다.
+
+    총매출          판매가 합계(VAT 포함). 공동판촉 할인 시 할인가 기준
+    순매출          총매출 ÷ 1.1
+    상품이익        순매출 × M/G (공동판촉 할인 시 적용 M/G)
+    (−) 매출차감액  에누리·사은·포인트 중 백화점 부담분
+    매출이익        상품이익 − 매출차감액
+    판매관리비      광고판촉비(순매출 × 3.3% + 캠페인 광고비) + 지급수수료(순매출 × 80% × 2%) + 감가상각비(투자비 ÷ 5년)
+    영업이익        매출이익 − 판매관리비
+    2개월 보정      − 다음 달 앞당김(증분 순매출 × 10% × 단위 이익률) − 타 상품군 잠식(증분 순매출 × 10% × 타 상품군 단위 이익률)
+
+기준 매출 = 3사 월 총매출 × 상품군 매출 비중.
+통과 = 2개월 증분 영업이익 ≥ 0, 그리고 예상 증가율이 세 상한 이하:
+       ① 일괄 20%  ② 상품군 상대변동성 × 2  ③ 혜택 유형 반응계수 × 혜택률(체험행사는 고정 상한)
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, asdict
+
+import numpy as np
+import pandas as pd
+
+from config import BENEFITS, FIN, MARGIN, SIMULATION, STORE_MONTHLY_GROSS
+
+
+@dataclass
+class Assumptions:
+    base_sales: float = FIN["base_sales"]
+    store_monthly: float = STORE_MONTHLY_GROSS
+    shares: dict = field(default_factory=dict)          # 상품군 → 매출 비중(%)
+    vat: float = FIN["vat"]
+    dept_share: float = FIN["dept_share"]
+    marketing_cost: float = FIN["marketing_cost"]
+    adv_rate: float = FIN["adv_rate"]
+    card_ratio: float = FIN["card_ratio"]
+    card_fee: float = FIN["card_fee"]
+    invest: float = FIN["invest"]
+    dep_years: int = FIN["dep_years"]
+    max_growth: float = FIN["max_growth"]
+    z_k: float = FIN["z_k"]
+    discount_min: float = FIN["discount_min"]
+    discount_max: float = FIN["discount_max"]
+    safety_buffer: float = FIN["safety_buffer"]
+    pull_forward: float = FIN["pull_forward"]
+    cannibalization: float = FIN["cannibalization"]
+    margins: dict = field(default_factory=lambda: dict(MARGIN))
+    response: dict = field(default_factory=lambda: {k: v["반응계수"] for k, v in BENEFITS.items()})
+    factors: dict = field(default_factory=lambda: {k: v["계수"] for k, v in BENEFITS.items()})       # 사용률·원가율(실적 보정 가능)
+    exp_caps: dict = field(default_factory=lambda: {k: v.get("기대증가율상한") for k, v in BENEFITS.items()})
+
+    @property
+    def fee_rate(self):
+        return self.card_ratio * self.card_fee
+
+    def dep_month(self, benefit=None):
+        inv = self.invest + (BENEFITS.get(benefit, {}).get("투자비", 0.0) if benefit else 0.0)
+        return inv / (self.dep_years * 12) if self.dep_years else 0.0
+
+    def base_for(self, cat):
+        s = self.shares.get(cat)
+        return self.store_monthly * s / 100 if s else self.base_sales
+
+    def other_margin(self, cat):
+        """잠식된 다른 상품군의 비중 가중 평균 M/G."""
+        oth = {k: v for k, v in self.shares.items() if k != cat and v}
+        if not oth:
+            return 0.20
+        return sum(self.margins.get(k, 0.2) * v for k, v in oth.items()) / sum(oth.values())
+
+
+# ── 기획 메모 원형 공식 (검산용) ──────────────────────────────
+def breakeven_growth(B, m, d, s, c):
+    denom = m - d * s
+    return (d * s + c / B) / denom if denom > 0 else math.inf
+
+
+def floor_step(x, step=0.005):
+    return math.floor(x / step + 1e-9) * step
+
+
+# ── 공동판촉 마진 조정 ─────────────────────────────────────────
+def applied_mg(m, d, s):
+    """할인가 기준 적용 M/G. M/G 차액이 분담 의무(할인 차액 × s)보다 작으면 백화점이 차액을 추가 분담."""
+    extra = np.maximum(s - m, 0.0) * d
+    return (m * (1 - d) - extra) / (1 - d)
+
+
+def margin_adjust_table(m, s, discounts=(0.05, 0.10, 0.15, 0.20, 0.30), price=10000):
+    rows = []
+    for d in discounts:
+        B_, C_ = price * m, price * (1 - d) * m
+        D_, A_ = B_ - C_, price * d * s
+        extra = max(A_ - D_, 0.0)
+        amg = (C_ - extra) / (price * (1 - d))
+        rows.append({"할인율": d, "정상가": price, "할인가": price * (1 - d), "정상가 이익(B)": B_, "할인가 이익(C)": C_,
+                     "M/G 차액(D)": D_, "분담 의무(A)": A_, "추가 분담(A−D)": extra, "적용 M/G": amg, "정상 M/G 대비(%p)": (amg - m) * 100})
+    return pd.DataFrame(rows)
+
+
+# ── 캠페인 입력 ──────────────────────────────────────────────
+@dataclass
+class CampaignInput:
+    name: str
+    category: str
+    benefit_type: str       # config.BENEFITS 키
+    discount: float         # 명목 할인율·혜택 비율 (0.10 = 10%), 체험행사는 0
+    growth: float           # 예상 증가율: 정상가 환산 판매량 기준 (0.15 = 15%)
+    marketing_cost: float   # 캠페인 광고비(억원) — 하한은 FIN 기본값
+
+    @property
+    def treatment(self):
+        return BENEFITS.get(self.benefit_type, BENEFITS["공동판촉할인"])["처리"]
+
+
+# ── 손익 계산 (numpy 배열도 받음) ─────────────────────────────────
+def pnl_lines(B, g, m, d, c, A: Assumptions, benefit: str, fm=1.0):
+    """캠페인 전/후 손익 각 줄. fm: 비용계수(사용률·원가율) 배수 — 시뮬레이션용."""
+    sp = BENEFITS[benefit]
+    ns0 = B / A.vat
+    prod0 = ns0 * m
+    if sp["처리"] == "M/G조정":
+        gross1 = B * (1 + g) * (1 - d)
+        ns1 = gross1 / A.vat
+        prod1 = ns1 * applied_mg(m, d, A.dept_share)
+        ded1 = 0.0 * ns1
+    else:
+        gross1 = B * (1 + g)
+        ns1 = gross1 / A.vat
+        prod1 = ns1 * m
+        ded1 = ns1 * d * A.factors.get(benefit, sp["계수"]) * fm * sp["백화점부담"]
+    adv0, adv1 = ns0 * A.adv_rate, ns1 * A.adv_rate + c
+    fee0, fee1 = ns0 * A.fee_rate, ns1 * A.fee_rate
+    dep1 = A.dep_month(benefit)
+    sp0, sp1 = prod0, prod1 - ded1
+    sga0, sga1 = adv0 + fee0, adv1 + fee1 + dep1
+    return {"총매출": (B, gross1), "순매출": (ns0, ns1), "상품이익": (prod0, prod1), "매출차감액": (0.0, ded1),
+            "매출이익": (sp0, sp1), "판매관리비": (sga0, sga1), "광고판촉비": (adv0, adv1), "지급수수료": (fee0, fee1),
+            "감가상각비": (0.0, dep1), "영업이익": (sp0 - sga0, sp1 - sga1)}
+
+
+def carry_over(L, m, other_m, A: Assumptions):
+    """다음 달 앞당김·타 상품군 잠식으로 잃는 영업이익(양수 = 손실)."""
+    dns = np.maximum(L["순매출"][1] - L["순매출"][0], 0.0)
+    unit = A.adv_rate + A.fee_rate
+    return A.pull_forward * dns * (m - unit), A.cannibalization * dns * (other_m - unit)
+
+
+def op_delta2(B, g, m, d, c, A, benefit, other_m, fm=1.0):
+    """2개월(캠페인 월 + 다음 달) 증분 영업이익."""
+    L = pnl_lines(B, g, m, d, c, A, benefit, fm)
+    pf, can = carry_over(L, m, other_m, A)
+    return (L["영업이익"][1] - L["영업이익"][0]) - pf - can
+
+
+def growth_caps(benefit, d, rel_vol, A: Assumptions) -> dict:
+    caps = {"일괄 상한": A.max_growth}
+    if rel_vol and rel_vol > 0:
+        caps[f"상품군 변동성 × {A.z_k:g}"] = rel_vol * A.z_k / 100
+    sp = BENEFITS[benefit]
+    if sp["처리"] == "투자형":
+        caps["체험행사 기대 상한"] = A.exp_caps.get(benefit) or sp["기대증가율상한"]
+    else:
+        caps[f"반응계수 {A.response.get(benefit, sp['반응계수']):g} × 혜택률"] = A.response.get(benefit, sp["반응계수"]) * d
+    return caps
+
+
+def op_breakeven(B, m, d, c, A, benefit, other_m):
+    """2개월 증분 영업이익 = 0 이 되는 판매량 증가율 (증가율에 선형)."""
+    a0, a1 = op_delta2(B, 0.0, m, d, c, A, benefit, other_m), op_delta2(B, 1.0, m, d, c, A, benefit, other_m)
+    slope = a1 - a0
+    return -a0 / slope if slope > 0 else math.inf
+
+
+def _bisect(f, lo, hi, n=60):
+    if f(lo) * f(hi) > 0:
+        return None
+    for _ in range(n):
+        mid = (lo + hi) / 2
+        if f(lo) * f(mid) <= 0:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
+
+
+def op_required_mg(B, g, d, c, A, benefit, other_m):
+    f = lambda m: op_delta2(B, g, m, d, c, A, benefit, other_m)  # noqa: E731
+    if f(0.01) >= 0:
+        return 0.01
+    return _bisect(f, 0.01, 0.95) or math.inf
+
+
+PNL_ROWS = [("총매출", "총매출", ""), ("순매출", "순매출", "총매출 ÷ 1.1"),
+            ("상품이익", "상품이익", "순매출 × M/G"), ("(−) 매출차감액", "매출차감액", "에누리·사은·포인트 백화점 부담분"),
+            ("매출이익", "매출이익", "상품이익 − 매출차감액"), ("판매관리비", "판매관리비", ""),
+            ("  광고판촉비", "광고판촉비", "순매출 × 3.3% + 캠페인 광고비"), ("  지급수수료", "지급수수료", "순매출 × 80% × 2%(카드수수료)"),
+            ("  감가상각비", "감가상각비", "투자비 ÷ 5년"), ("영업이익", "영업이익", "매출이익 − 판매관리비")]
+
+
+def _comments(L, camp, m, amg):
+    inc = lambda k: L[k][1] - L[k][0]  # noqa: E731
+    rate = lambda k: inc(k) / L[k][0] if L[k][0] else 0  # noqa: E731
+    c = {"총매출": (f"판매량 +{camp.growth:.1%}, 할인가 기준 {rate('총매출'):+.1%}" if camp.treatment == "M/G조정"
+                  else f"매출 {rate('총매출'):+.1%}")}
+    c["상품이익"] = f"할인 차액 분담으로 M/G {m:.0%} → {amg:.1%}" if camp.treatment == "M/G조정" else "M/G 동일, 매출 증가분만큼 증가"
+    if L["매출차감액"][1] > 0:
+        c["매출차감액"] = f"{camp.benefit_type} 비용 중 백화점 부담분"
+    c["판매관리비"] = "매출 증가에 따른 광고판촉비·수수료 증가 + 캠페인 광고비" + (" + 체험존 감가상각" if camp.treatment == "투자형" else "")
+    c["영업이익"] = "증가" if inc("영업이익") >= 0 else "감소"
+    return c
+
+
+def _conclusion(L, pf, can):
+    inc = lambda k: L[k][1] - L[k][0]  # noqa: E731
+    sp, sga, op = inc("매출이익"), inc("판매관리비"), inc("영업이익")
+    op2 = op - pf - can
+    tail = f" 다음 달 앞당김·잠식({-(pf + can):+.2f}억)까지 보면 2개월 영업이익 {op2:+.2f}억."
+    if op >= 0:
+        head = f"매출이익 증가({sp:+.2f}억)가 판매관리비 증가({sga:+.2f}억)보다 커 캠페인 월 영업이익은 ‘증가’({op:+.2f}억)."
+    elif sp < 0:
+        head = f"할인·혜택 부담으로 매출이익부터 줄고({sp:+.2f}억) 판매관리비도 늘어 캠페인 월 영업이익은 ‘감소’({op:+.2f}억)."
+    else:
+        head = f"매출이익은 늘었으나({sp:+.2f}억) 판매관리비 증가폭({sga:+.2f}억)이 더 커 캠페인 월 영업이익은 ‘감소’({op:+.2f}억)."
+    return head + tail
+
+
+def pnl_table(L: dict, comments: dict) -> pd.DataFrame:
+    ns0, ns1 = L["순매출"]
+    rows = []
+    for label, key, basis in PNL_ROWS:
+        a, b = float(L[key][0]), float(L[key][1])
+        rows.append({"항목": label, "작성 기준": basis, "캠페인 전": a, "구성비(전)": a / ns0 if key != "총매출" else None,
+                     "캠페인 후": b, "구성비(후)": b / ns1 if key != "총매출" else None, "증감액": b - a,
+                     "증감율": (b - a) / abs(a) if abs(a) > 1e-9 else None, "비고": comments.get(key, "")})
+    return pd.DataFrame(rows)
+
+
+def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None = None, simulate_runs: int | None = None) -> dict:
+    cat, bt = camp.category, camp.benefit_type
+    B = A.base_for(cat)
+    c = max(camp.marketing_cost, A.marketing_cost)     # ① 광고비 하한: 0억으로 비용을 지울 수 없음
+    m = A.margins.get(cat, 0.2)
+    om = A.other_margin(cat)
+    g = camp.growth
+    d = 0.0 if camp.treatment == "투자형" else camp.discount
+    L = pnl_lines(B, g, m, d, c, A, bt)
+    amg = float(applied_mg(m, d, A.dept_share)) if camp.treatment == "M/G조정" else m
+    pf, can = (float(x) for x in carry_over(L, m, om, A))
+    net = float(L["영업이익"][1] - L["영업이익"][0])
+    net2 = net - pf - can
+    caps = growth_caps(bt, d, rel_volatility, A)
+    sim = simulate(camp, A, rel_volatility, runs=simulate_runs)
+
+    summary = {
+        "기준매출": B, "증분영업이익": net, "앞당김": pf, "잠식": can, "증분영업이익_2개월": net2,
+        "증분매출이익": float(L["매출이익"][1] - L["매출이익"][0]), "증분판관비": float(L["판매관리비"][1] - L["판매관리비"][0]),
+        "증분상품이익": float(L["상품이익"][1] - L["상품이익"][0]), "매출차감액": float(L["매출차감액"][1]),
+        "광고판촉비": float(L["광고판촉비"][1] - L["광고판촉비"][0]), "지급수수료": float(L["지급수수료"][1] - L["지급수수료"][0]),
+        "감가상각비": float(L["감가상각비"][1]), "적용MG": amg,
+        "상품이익률_전": L["상품이익"][0] / L["총매출"][0], "상품이익률_후": float(L["상품이익"][1] / L["총매출"][1]),
+        "영업이익률_전": L["영업이익"][0] / L["순매출"][0], "영업이익률_후": float(L["영업이익"][1] / L["순매출"][1]),
+        "손익분기증가율": op_breakeven(B, m, d, c, A, bt, om), "필요MG": op_required_mg(B, g, d, c, A, bt, om),
+        "증가율상한": min(caps.values()), "상한내역": caps, "처리": camp.treatment, "광고비": c,
+        "흑자확률": sim["흑자확률"], "결론": _conclusion(L, pf, can),
+    }
+    checks = [{"기준": "2개월 증분 영업이익 ≥ 0", "실제값": f"{net2:+.2f}억", "통과": net2 >= 0}]
+    for name, cap in caps.items():
+        checks.append({"기준": f"예상 증가율 ≤ {name}", "실제값": f"{g:.1%} / 상한 {cap:.1%}", "통과": g <= cap + 1e-9})
+    verdict = "통과" if all(x["통과"] for x in checks) else "반려"
+    fixes = recommend_fixes(camp, A, rel_volatility) if verdict == "반려" else []
+    return {"campaign": asdict(camp) | {"마진율": m, "적용MG": amg, "처리": camp.treatment, "광고비": c},
+            "verdict": verdict, "checks": checks, "fixes": fixes, "pnl": pnl_table(L, _comments(L, camp, m, amg)),
+            "lines": L, "summary": summary, "sim": sim,
+            "margin_adjust": margin_adjust_table(m, A.dept_share) if camp.treatment == "M/G조정" else None}
+
+
+# ── ⑥ 확률·민감도 ───────────────────────────────────────────
+def simulate(camp: CampaignInput, A: Assumptions, rel_volatility=None, runs=None) -> dict:
+    """증가율·M/G·비용계수(쿠폰 사용률·사은품 원가율)를 분포로 두고 2개월 증분 영업이익을 반복 계산."""
+    S = SIMULATION
+    n = runs or S["runs"]
+    rng = np.random.default_rng(S["seed"])
+    cat, bt = camp.category, camp.benefit_type
+    B, m0, om = A.base_for(cat), A.margins.get(cat, 0.2), A.other_margin(cat)
+    d = 0.0 if camp.treatment == "투자형" else camp.discount
+    c = max(camp.marketing_cost, A.marketing_cost)
+    g = rng.normal(camp.growth, max(abs(camp.growth) * S["growth_cv"], 0.005), n).clip(-0.05, None)
+    m = rng.normal(m0, S["margin_sd"], n).clip(0.01, None)
+    fm = rng.uniform(1 - S["factor_spread"], 1 + S["factor_spread"], n)
+    p = op_delta2(B, g, m, d, c, A, bt, om, fm)
+    return {"실행횟수": n, "흑자확률": float((p >= 0).mean()), "P5": float(np.percentile(p, 5)),
+            "P50": float(np.percentile(p, 50)), "P95": float(np.percentile(p, 95)), "samples": p.tolist()}
+
+
+def tornado(camp: CampaignInput, A: Assumptions) -> pd.DataFrame:
+    """가정을 하나씩 ±20% 움직였을 때 2개월 증분 영업이익의 변화폭."""
+    cat, bt = camp.category, camp.benefit_type
+    B, m, om = A.base_for(cat), A.margins.get(cat, 0.2), A.other_margin(cat)
+    d = 0.0 if camp.treatment == "투자형" else camp.discount
+    c = max(camp.marketing_cost, A.marketing_cost)
+    base = dict(B=B, g=camp.growth, m=m, d=d, c=c, fm=1.0)
+
+    def run(A_=A, **kw):
+        k = base | kw
+        return float(op_delta2(k["B"], k["g"], k["m"], k["d"], k["c"], A_, bt, om, k["fm"]))
+    rows = []
+    for lab, key in [("예상 증가율", "g"), ("M/G", "m"), ("혜택률", "d"), ("사용률·원가율", "fm"), ("캠페인 광고비", "c")]:
+        rows.append({"가정": lab, "-20%": run(**{key: base[key] * 0.8}), "+20%": run(**{key: base[key] * 1.2})})
+    for lab, attr in [("광고판촉비율", "adv_rate"), ("카드수수료율", "card_fee"), ("앞당김 비율", "pull_forward"),
+                      ("잠식 비율", "cannibalization"), ("공동판촉 분담률", "dept_share")]:
+        vals = [run(A_=Assumptions(**{**A.__dict__, attr: getattr(A, attr) * f})) for f in (0.8, 1.2)]
+        rows.append({"가정": lab, "-20%": vals[0], "+20%": vals[1]})
+    df = pd.DataFrame(rows)
+    df["기준"] = run()
+    df["변화폭"] = (df["+20%"] - df["-20%"]).abs()
+    return df[df["변화폭"] > 1e-9].sort_values("변화폭").reset_index(drop=True)
+
+
+# ── 반려 시 권장안: 통과하는 대안 탐색 ─────────────────────────────
+def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None) -> dict | None:
+    """같은 혜택 유형 → 다른 할인형 혜택 → 체험행사(비할인형) 순으로, 허용 상한 × 90% 증가율에서 2개월 영업이익이 가장 큰 통과안."""
+    cat = camp.category
+    B, m, om = A.base_for(cat), A.margins.get(cat, 0.2), A.other_margin(cat)
+    c = max(camp.marketing_cost, A.marketing_cost)
+    grid = np.round(np.arange(A.discount_min, A.discount_max + 1e-9, 0.005), 4)
+
+    def cands(bt):
+        out = []
+        for d in ([0.0] if BENEFITS[bt]["처리"] == "투자형" else grid):
+            g = round(min(growth_caps(bt, d, rel_volatility, A).values()) * A.safety_buffer, 4)
+            if g <= 0:
+                continue
+            p = float(op_delta2(B, g, m, d, c, A, bt, om))
+            if p >= 0:
+                out.append({"혜택유형": bt, "할인율": float(d), "증가율": g, "영업이익_2개월": p})
+        return out
+    tiers = [[camp.benefit_type],
+             [k for k, v in BENEFITS.items() if k != camp.benefit_type and v["처리"] != "투자형"],
+             [k for k, v in BENEFITS.items() if v["처리"] == "투자형" and k != camp.benefit_type]]
+    for tier in tiers:
+        found = [x for bt in tier for x in cands(bt)]
+        if found:
+            return max(found, key=lambda x: x["영업이익_2개월"])
+    return None
+
+
+def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None) -> list[dict]:
+    caps = growth_caps(camp.benefit_type, camp.discount, rel_volatility, A)
+    over = [f"{k} {v:.1%}" for k, v in caps.items() if camp.growth > v + 1e-9]
+    alt = best_alternative(camp, A, rel_volatility)
+    if alt is None:
+        return [{"칸": "캠페인 유형", "현재값": camp.benefit_type, "권장값": "캠페인 보류",
+                 "이유": "할인형·체험형 어느 대안도 허용 증가율 안에서 2개월 영업이익이 남지 않음"}]
+    why = (f"예상 증가율이 상한({', '.join(over)})을 넘음. " if over else "2개월 영업이익이 감소. ")
+    why += f"허용 상한의 90% 증가율에서 2개월 영업이익 {alt['영업이익_2개월']:+.2f}억이 되는 안"
+    fixes = []
+    if alt["혜택유형"] != camp.benefit_type:
+        fixes.append({"칸": "혜택 유형", "현재값": camp.benefit_type, "권장값": alt["혜택유형"],
+                      "이유": f"{camp.benefit_type}(으)로는 정책 범위·증가율 상한 안에서 통과하는 안이 없음. "
+                              f"{alt['혜택유형']}({BENEFITS[alt['혜택유형']]['설명']})로 전환"})
+    if abs(alt["할인율"] - camp.discount) > 1e-9:
+        fixes.append({"칸": "할인율·혜택 비율", "현재값": camp.discount, "권장값": alt["할인율"], "이유": why})
+    if abs(alt["증가율"] - camp.growth) > 1e-9:
+        fixes.append({"칸": "예상 매출 증가율", "현재값": camp.growth, "권장값": alt["증가율"],
+                      "이유": "반응계수·상품군 변동성으로 정한 상한의 90%로 보수 조정"})
+    return fixes
+
+
+def _p(x):
+    return "∞" if not math.isfinite(x) else f"{x:.1%}"
+
+
+def summarize_for_llm(ev: dict) -> dict:
+    s = {k: (round(v, 4) if isinstance(v, float) and math.isfinite(v) else v) for k, v in ev["summary"].items() if k != "상한내역"}
+    s["상한내역"] = {k: round(v, 4) for k, v in ev["summary"]["상한내역"].items()}
+    return {"캠페인": ev["campaign"], "판정": ev["verdict"], "기준": ev["checks"], "권장수정": ev["fixes"], "요약": s,
+            "전후손익_억원": [{"항목": r["항목"].strip(), "전": round(r["캠페인 전"], 3), "후": round(r["캠페인 후"], 3),
+                          "증감액": round(r["증감액"], 3), "비고": r["비고"]} for r in ev["pnl"].to_dict("records")]}
+
+
+def pnl_bridge(ev: dict) -> list[tuple[str, float]]:
+    v = ev["summary"]
+    steps = [("상품이익\n증감", v["증분상품이익"]), ("매출차감액", -v["매출차감액"]), ("광고판촉비", -v["광고판촉비"]),
+             ("지급수수료", -v["지급수수료"]), ("감가상각비", -v["감가상각비"]), ("다음 달\n앞당김", -v["앞당김"]), ("타 상품군\n잠식", -v["잠식"])]
+    return [(k, float(x)) for k, x in steps if abs(x) > 1e-9] + [("2개월\n영업이익", float(v["증분영업이익_2개월"]))]
+
+
+def assumption_register(A: Assumptions) -> pd.DataFrame:
+    m = A.margins
+    rows = [
+        ("M/G — 잡화·의류 / 아동스포츠 / 가정용품·식품 / 해외유명", f"{m['잡화']:.0%} / {m['아동스포츠']:.0%} / {m['가정용품']:.0%} / {m['해외유명브랜드']:.0%}",
+         "공정위 백화점 실질수수료율(19.1%, 2024) 상품군별 수준", "공개 자료"),
+        ("기준 총매출", f"3사 월 {A.store_monthly:,.0f}억 × 상품군 비중", "3사 57개 점포 2025 상반기 매출 17조 6,215억(언론 집계) × 2 ÷ 12", "공개 자료"),
+        ("순매출", f"총매출 ÷ {A.vat}", "VAT 제외", "회계 기준"),
+        ("공동판촉 분담률", f"{A.dept_share:.0%}", "대규모유통업법: 판촉비 납품업체 부담 50% 이하 → 적용 M/G로 조정", "법규"),
+        ("광고판촉비", f"순매출 × {A.adv_rate:.1%} + 캠페인 광고비 {A.marketing_cost:g}억(하한, 마케터 변경 불가)", "점포 광고판촉비 비율", "팀 가정"),
+        ("지급수수료", f"순매출 × {A.card_ratio:.0%} × {A.card_fee:.0%}", "카드 결제 비중 × 카드수수료율", "팀 가정"),
+        ("앞당김 · 잠식", f"증분 순매출의 {A.pull_forward:.0%} · {A.cannibalization:.0%}", "다음 달 수요 감소 · 타 상품군 매출 이동", "팀 가정"),
+        ("증가율 상한", f"일괄 {A.max_growth:.0%}, 상품군 상대변동성 × {A.z_k:g}, 반응계수 × 혜택률", "부풀린 기대치 방지", "팀 가정"),
+    ]
+    for k, v in BENEFITS.items():
+        r = A.response.get(k, v["반응계수"])
+        rows.append((f"혜택 — {k}", v["설명"], ("반응계수 " + (f"{r:g}" if r is not None else "—") +
+                     (f" (기본 {v['반응계수']:g}, 실적 보정)" if v["반응계수"] is not None and r != v["반응계수"] else "")),
+                     "팀 가정"))
+    return pd.DataFrame(rows, columns=["가정", "값", "근거", "출처 유형"])

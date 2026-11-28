@@ -1,0 +1,220 @@
+"""검산·우회 차단·에이전트 루프 테스트.  실행: python tests/test_finance.py  (또는 python -m pytest tests)"""
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import pandas as pd  # noqa: E402
+
+import calibration  # noqa: E402
+from agents import enforce_rules, offline_marketer, run_pipeline  # noqa: E402
+from data_loader import load_excel  # noqa: E402
+from diagnosis import pc_status, run_diagnosis  # noqa: E402
+from finance import (Assumptions, CampaignInput, applied_mg, best_alternative, breakeven_growth, evaluate,  # noqa: E402
+                     margin_adjust_table, op_breakeven, pnl_lines)
+
+B, S, C = 100.0, 0.5, 0.3
+DATA = ROOT / "data" / "백화점_매출동향_2026-09.xlsx"
+
+
+def approx(a, b, tol=0.01):
+    return abs(a - b) <= tol
+
+
+def setup():
+    d = load_excel(DATA)
+    dg = run_diagnosis(d)
+    A = Assumptions(shares=dict(zip(dg.table["상품군"], dg.table["최근월비중"])))
+    vol = dict(zip(dg.table["상품군"], dg.table["상대변동성"]))
+    return d, dg, A, vol
+
+
+# ── 공식 검산 ──
+def test_memo_examples():
+    assert approx(breakeven_growth(B, 0.30, 0.10, S, 0), 0.20)
+    assert approx(breakeven_growth(B, 0.18, 0.10, S, C), 0.41)
+    assert approx(breakeven_growth(B, 0.18, 0.03, S, C), 0.11)
+
+
+def test_engine_reduces_to_memo_formula():
+    """VAT·판관비율·잠식·앞당김을 0으로 두면 새 엔진의 손익분기 = 메모 공식."""
+    A = Assumptions(vat=1.0, adv_rate=0.0, card_fee=0.0, pull_forward=0.0, cannibalization=0.0)
+    assert approx(op_breakeven(B, 0.18, 0.10, C, A, "공동판촉할인", 0.2), breakeven_growth(B, 0.18, 0.10, S, C), 1e-9)
+
+
+def test_margin_adjust_example():
+    assert approx(float(applied_mg(0.30, 0.20, 0.5)), 0.25, 1e-9)                 # M/G 30%, 20% 할인 → 25%
+    assert margin_adjust_table(0.30, 0.5, (0.20,)).iloc[0]["분담 의무(A)"] == 1000
+    assert approx(float(applied_mg(0.20, 0.50, 0.5)), -0.10, 1e-9)
+
+
+def test_product_margin_and_sga_examples():
+    L = pnl_lines(100.0, 0.0, 0.20, 0.0, 0.0, Assumptions(), "공동판촉할인")
+    assert approx(L["상품이익"][0] / L["총매출"][0], 0.182, 0.001)                    # 상품이익률 18.2%
+    L = pnl_lines(300.0, 0.0, 0.20, 0.0, 0.0, Assumptions(), "공동판촉할인")
+    assert approx(L["광고판촉비"][0], 9.0, 0.05) and approx(L["지급수수료"][0], 4.36, 0.01)
+
+
+def test_base_sales_from_share():
+    _, _, A, _ = setup()
+    assert approx(A.base_for("가정용품"), A.store_monthly * 0.112, 1e-6)
+    assert A.base_for("해외유명브랜드") > A.base_for("남성의류") * 5
+
+
+# ── ① 우회 차단 ──
+def _camp(**kw):
+    return offline_marketer({"대상상품군": "잡화", "원인가설": "구매단가"}).model_copy(update=kw)
+
+
+def test_marketing_cost_cannot_be_zero():
+    _, _, A, vol = setup()
+    c, notes = enforce_rules(_camp(마케팅비용_억원=0.0), None, A)
+    assert c.마케팅비용_억원 == A.marketing_cost and notes
+    ev = evaluate(CampaignInput("t", "잡화", "사은행사", 0.03, 0.05, 0.0), A, vol["잡화"])
+    assert ev["summary"]["광고비"] == A.marketing_cost                                # 엔진도 하한 적용
+
+
+def test_growth_just_below_20_is_still_capped():
+    _, _, A, vol = setup()
+    ev = evaluate(CampaignInput("t", "잡화", "사은행사", 0.03, 0.199, A.marketing_cost), A, vol["잡화"])
+    assert ev["verdict"] == "반려"
+    assert any(not x["통과"] and "반응계수" in x["기준"] for x in ev["checks"])
+    assert any(not x["통과"] and "변동성" in x["기준"] for x in ev["checks"])
+
+
+def test_growth_cannot_rise_on_revision():
+    _, _, A, _ = setup()
+    prev = _camp(예상매출증가율_퍼센트=8.0)
+    c, _ = enforce_rules(_camp(할인율_퍼센트=5.0, 예상매출증가율_퍼센트=12.0), prev, A)
+    assert c.예상매출증가율_퍼센트 == 8.0
+
+
+def test_copy_over_90_chars_is_cut():
+    _, _, A, _ = setup()
+    c, notes = enforce_rules(_camp(문구="가" * 91), None, A)
+    assert len(c.문구) <= 90 and notes
+
+
+# ── ②③⑤⑦ 판정 ──
+def test_pnl_consistency_and_two_month():
+    _, _, A, vol = setup()
+    ev = evaluate(CampaignInput("t", "잡화", "사은행사", 0.03, 0.06, A.marketing_cost), A, vol["잡화"])
+    p = ev["pnl"].set_index(ev["pnl"]["항목"].str.strip())["증감액"]
+    s = ev["summary"]
+    assert abs(p["영업이익"] - s["증분영업이익"]) < 1e-9
+    assert abs(p["매출이익"] - p["판매관리비"] - p["영업이익"]) < 1e-9
+    assert abs(s["증분영업이익"] - s["앞당김"] - s["잠식"] - s["증분영업이익_2개월"]) < 1e-9
+    assert 0 <= s["흑자확률"] <= 1
+
+
+def test_cfo_alternatives_follow_order():
+    _, _, A, vol = setup()
+    alt_h = best_alternative(CampaignInput("t", "가정용품", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["가정용품"])
+    alt_j = best_alternative(CampaignInput("t", "잡화", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["잡화"])
+    assert alt_h["혜택유형"] == "체험행사"                         # 저마진: 할인형 대안 없음 → 비할인형
+    assert alt_j["혜택유형"] == "사은행사"                         # 할인형 대안이 있으면 그쪽을 먼저
+    ev = evaluate(CampaignInput("t", "가정용품", "체험행사", 0.0, alt_h["증가율"], A.marketing_cost), A, vol["가정용품"])
+    assert ev["verdict"] == "통과" and ev["summary"]["감가상각비"] > 0
+
+
+# ── ⑨⑩ 진단·보정 ──
+def test_z_slump_and_pc_cause():
+    d, dg, _, _ = setup()
+    assert all(z >= 1 for z in dg.table.loc[dg.table["상태"] == "부진", "부진z"])
+    assert [t["대상상품군"] for t in dg.targets] == ["가정용품", "잡화"]
+    assert all(t["원인근거"].startswith("매입PC") for t in dg.targets)
+    pc = pd.DataFrame({"매입부문": ["A", "A", "B"], "매입팀": ["t1", "t1", "t2"], "매입PC": ["p1", "p2", "p3"],
+                       "구매고객수(금년)": [90, 100, 50], "구매고객수(전년)": [100, 100, 50],
+                       "구매금액(금년)": [900, 1200, 400], "구매금액(전년)": [1000, 1000, 500]})
+    x, _ = pc_status(pc)
+    assert x.loc[0, "원인"].startswith("고객수") and x.loc[2, "원인"].startswith("객단가")
+
+
+def test_calibration_moves_toward_actuals():
+    d, _, A, _ = setup()
+    table, resp, factors, caps = calibration.calibrate(d.actuals, A)
+    assert resp["사은행사"] < A.response["사은행사"]
+    assert approx(resp["사은행사"], (2.5 * 2 + 2.2 + 2.4) / 4, 1e-9)
+    assert factors["에누리쿠폰"] < A.factors["에누리쿠폰"]
+
+
+# ── ⑬ PDF ──
+def test_pdf_parser_matches_manual_tables():
+    import make_data_excel as M
+    from release_parser import parse_release
+    r = parse_release(ROOT / "data" / "원본_2026-09_주요유통업체매출동향.pdf")
+    assert r["growth"] == M.GROWTH and r["share"] == M.SHARE and r["purchase"] == M.PURCHASE and r["channel"] == M.CHANNEL
+
+
+# ── ⑧⑪ 에이전트 루프 (가짜 Claude) ──
+class FakeClient:
+    """messages.parse(구조화 출력)와 messages.create(도구 사용)를 흉내. fail_parse=n 이면 처음 n번의 parse 호출을 실패시킴."""
+    def __init__(self, fail_parse=0):
+        self.fail_parse = fail_parse
+        self.tool_turn = {}
+        self.messages = SimpleNamespace(parse=self.parse, create=self.create)
+
+    def parse(self, model, max_tokens, system, messages, output_format, output_config):
+        if self.fail_parse > 0:
+            self.fail_parse -= 1
+            raise ConnectionError("일시 장애")
+        from agents import CFOOutput, DiagComment, DiagOutput
+        usage = SimpleNamespace(input_tokens=100, output_tokens=50)
+        if output_format is DiagOutput:
+            out = DiagOutput(전체요약="요약", 코멘트=[DiagComment(상품군="가정용품", 진단코멘트="코멘트")])
+        elif output_format is CFOOutput:
+            out = CFOOutput(판정사유="사유", 마케터에게="지시")
+        elif output_format.__name__ == "Campaign":       # 문구가 길어 다시 쓰게 한 요청
+            import json
+            txt = messages[0]["content"]
+            j = json.loads(txt[txt.index("{"):])
+            j["문구"] = "[롯데백화점] 이번 달 체험 클래스에 초대합니다."
+            out = output_format(**j)
+        else:
+            raise ValueError(output_format)
+        return SimpleNamespace(parsed_output=out, stop_reason="end_turn", usage=usage)
+
+    def create(self, model, max_tokens, system, tools, messages, output_config):
+        key = messages[0]["content"][:120]
+        turn = self.tool_turn.get(key, 0)
+        self.tool_turn[key] = turn + 1
+        usage = SimpleNamespace(input_tokens=200, output_tokens=80)
+        cat = "가정용품" if "가정용품" in messages[0]["content"] else "잡화"
+        if turn == 0:   # 먼저 도구로 시뮬레이션
+            blk = SimpleNamespace(type="tool_use", id="t1", name="simulate_campaign",
+                                  input={"혜택유형": "사은행사", "할인율_퍼센트": 3, "예상매출증가율_퍼센트": 6})
+            return SimpleNamespace(content=[blk], usage=usage, stop_reason="tool_use")
+        assert messages[-1]["role"] == "user" and messages[-1]["content"][0]["type"] == "tool_result"
+        # 광고비 0억·할인율 5%·91자 문구로 우회 시도 → 입력 규칙이 막아야 함
+        camp = offline_marketer({"대상상품군": cat, "원인가설": "구매단가"}).model_copy(
+            update={"혜택유형": "체험행사", "할인율_퍼센트": 5.0, "예상매출증가율_퍼센트": 2.5, "마케팅비용_억원": 0.0, "문구": "나" * 91})
+        blk = SimpleNamespace(type="tool_use", id="t2", name="submit_campaign", input=camp.model_dump())
+        return SimpleNamespace(content=[blk], usage=usage, stop_reason="tool_use")
+
+
+def test_mock_llm_full_loop_with_tools_and_rules():
+    _, dg, A, _ = setup()
+    out = run_pipeline(dg, A, log=lambda *a: None, client=FakeClient())
+    assert out["mode"].startswith("Claude")
+    for r in out["results"]:
+        c = r["rounds"][-1]["campaign"]
+        assert c.마케팅비용_억원 == A.marketing_cost and c.할인율_퍼센트 == 0.0 and len(c.문구) <= 90
+        assert r["rounds"][-1]["eval"]["verdict"] == "통과"
+    assert any(x["단계"].startswith("마케터(도구") for x in out["llm_log"])
+
+
+def test_mock_llm_failure_falls_back():
+    _, dg, A, _ = setup()
+    out = run_pipeline(dg, A, log=lambda *a: None, client=FakeClient(fail_parse=3))   # 진단 단계 3회 연속 실패
+    assert any("① 진단" in f and "대체됨" in f for f in out["fallbacks"])
+    assert sum(1 for x in out["llm_log"] if x["결과"].startswith("실패")) == 3
+    assert out["results"]
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("통과", name)
