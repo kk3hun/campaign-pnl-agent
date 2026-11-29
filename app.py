@@ -178,8 +178,10 @@ c_up.markdown(f'<div class="cap">{"업로드 파일" if up else "기본 데이�
 for w in data.warnings:
     st.warning(w)
 
+# 아래 두 자리는 실행 여부와 상관없이 항상 만들어 둠 — 화면 구성이 바뀌면 탭 선택이 첫 탭으로 초기화되기 때문
+run_box, info_box = st.container(), st.container()
 if run:
-    with st.status("에이전트 실행 중", expanded=False) as stt:
+    with run_box, st.status("에이전트 실행 중", expanded=False) as stt:
         try:
             key = (hashlib.md5(up.getvalue() if up else SAMPLE.read_bytes()).hexdigest(),
                    json.dumps(A_base, sort_keys=True, default=str), use_calib, company, use_llm, max_rej)
@@ -194,7 +196,7 @@ if run:
 
 out = st.session_state.get("out")
 if out and out.get("company") != company:
-    st.info("백화점 선택이 바뀌었음 — ‘에이전트 실행’을 다시 누르면 문구·리포트가 새 회사 기준으로 바뀜")
+    info_box.info("백화점 선택이 바뀌었음 — ‘에이전트 실행’을 다시 누르면 문구·리포트가 새 회사 기준으로 바뀜")
 diag_run = st.session_state.get("diag", diag)
 A_run = st.session_state.get("A", A)
 
