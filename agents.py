@@ -27,12 +27,12 @@ from typing import Callable, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from brief import MarketingBrief
-from wording import benefit_label
-from config import BENEFITS, COMPANIES, CORE_BENEFITS, DEFAULT_COMPANY, EFFORT, FIN, MARGIN_CUT_GRID, MODEL
+from wording import benefit_label, eok
+from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
 from diagnosis import Diagnosis
 from finance import Assumptions, CampaignInput, allocate_budget, evaluate, growth_caps, period_label, summarize_for_llm
 
-BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트", "체험행사", "마진인하"]
+BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트", "체험행사"]
 COPY_MAX = FIN["copy_max_len"]
 
 
@@ -141,7 +141,7 @@ class LLM:
             {"name": "simulate_campaign",
              "description": "캠페인 조건으로 손익 엔진을 돌려 판정·2개월 증분 영업이익·증가율 상한·손익분기 매출증가율을 받는다. 제출 전에 여러 안을 비교할 때 쓴다.",
              "input_schema": {"type": "object", "properties": {
-                 "혜택유형": {"type": "string", "enum": list(allowed or CORE_BENEFITS)},
+                 "혜택유형": {"type": "string", "enum": list(allowed or BENEFITS)},
                  "할인율_퍼센트": {"type": "number"}, "예상매출증가율_퍼센트": {"type": "number"},
                  "기간_주": {"type": "number", "description": "1~4주(하루 = 1/7), 생략하면 마케팅 설정 기간"}},
                  "required": ["혜택유형", "할인율_퍼센트", "예상매출증가율_퍼센트"]}},
@@ -191,7 +191,7 @@ SYS_MKT = """너는 {company} 마케팅팀 담당자다. 멤버십 포인트는 
 - 페르소나 항목: 이름, 나이, 직업, 쇼핑 습관, 이 상품군을 안 사는 이유, 반응할 혜택. 고객 데이터가 없으므로 상품군 특성 기반 '가설'이다.
 - 캠페인 방향: 원인이 구매건수면 '더 오게 만드는'(방문 유도), 구매단가면 '더 사게 만드는'(객단가 상승) 캠페인.
 - 혜택: 공동판촉할인(가격할인, 할인 차액 협력사와 50:50 → 적용 M/G 하락)·에누리쿠폰·카드청구할인·사은행사·포인트(매출차감)·체험행사(비할인형, 할인율 0).
-- 판촉 예산 한도가 있으면 판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 투자비)가 예산 안인 안만 제출한다. simulate_campaign 결과의 '판촉비'를 확인한다.
+- 판촉 예산 한도가 있으면 판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 운영비)가 예산 안인 안만 제출한다. simulate_campaign 결과의 '판촉비'를 확인한다.
 - 할인율 3~10%. 예상 증가율은 세 상한(일괄 20%, 상품군 변동성×2, 혜택 반응계수×혜택률) 이하여야 하며 simulate_campaign 결과의 '증가율상한'을 참고한다.
 - 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
 - 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중한 톤.
@@ -245,15 +245,14 @@ def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions,
             c.채널 = "·".join(keep)
     fixed = A.marketing_cost
     if abs(c.마케팅비용_억원 - fixed) > 1e-9:
-        notes.append(f"광고비 {c.마케팅비용_억원:g}억 → 기준 {fixed:g}억(고정)")
+        notes.append(f"광고비 {eok(c.마케팅비용_억원, None)} → 기준 {eok(fixed, None)}(고정)")
         c.마케팅비용_억원 = fixed
     if c.혜택유형 == "체험행사":
         if c.할인율_퍼센트:
             notes.append("체험행사는 할인율 0")
         c.할인율_퍼센트 = 0.0
     else:
-        lo, hi = ((MARGIN_CUT_GRID[0] * 100, MARGIN_CUT_GRID[1] * 100) if c.혜택유형 == "마진인하"   # 마진 인하폭 1~5%p
-                  else (A.discount_min * 100, A.discount_max * 100))
+        lo, hi = A.discount_min * 100, A.discount_max * 100
         if not lo <= c.할인율_퍼센트 <= hi:
             clamped = min(max(c.할인율_퍼센트, lo), hi)
             notes.append(f"할인율 {c.할인율_퍼센트:g}% → 정책 범위 {clamped:g}%")
@@ -335,8 +334,6 @@ def _copy(company, cat, cause, bt, d, brief: MarketingBrief | None = None):
         txt = f"[{company}] {cat} {EXPERIENCE.get(cat, '체험 클래스')} 오픈! 이번 달 매장에서 직접 경험해 보세요."
     elif bt == "사은행사":
         txt = f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. 이번 달 매장에서 만나보세요."
-    elif bt == "마진인하":           # 수수료 인하분으로 브랜드가 물량·단독 상품을 늘림 — 고객 문구에 마진 얘기는 없음
-        txt = f"[{company}] {cat} 인기 브랜드 물량 확대전! 단독 상품·신상품을 이번 달 매장에서 만나보세요."
     else:
         label = {"공동판촉할인": "할인", "에누리쿠폰": "할인 쿠폰", "카드청구할인": "카드 청구 할인", "포인트": "포인트 추가 적립"}[bt]
         txt = f"[{company}] {cat} {hook} {d:g}% {label}! 이번 달 매장에서 만나보세요."
@@ -443,12 +440,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                  brief: MarketingBrief | None = None, focus: list[str] | None = None) -> dict:
     max_rej = FIN["max_rejections"] if max_rejections is None else max_rejections
     brief = brief or MarketingBrief()
-    allowed = list(brief.allowed_benefits)
-    if brief.growth_mode:                                    # 외형 확대: 허용 손실 안에서 점포 순증 총매출 최대, 마진 인하 사용 가능
-        A = replace(A, objective="외형", loss_limit=brief.loss_limit, cut_scope=brief.cut_scope)
-        if "마진인하" not in allowed and set(allowed) == set(CORE_BENEFITS):
-            allowed.append("마진인하")
-            brief = replace(brief, allowed_benefits=allowed)     # 마케터 입력 규칙도 같은 범위로
+    allowed = brief.allowed_benefits
     if abs(brief.ad_budget - A.marketing_cost) > 1e-9:      # 사람이 정한 광고비만 반영(AI는 못 바꿈)
         A = replace(A, marketing_cost=brief.ad_budget)
     if brief.partner_share is not None:                      # 협력사와 협의된 분담률이 있으면 이 캠페인에만
@@ -490,8 +482,8 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
     todo = [(t["대상상품군"], t.get("상대변동성")) for t in diag.targets]
     if brief.promo_budget is not None and diag.targets:
         plan = allocate_budget(todo, A_total, allowed, brief.weeks)
-        log("  판촉 예산 배분: " + ", ".join(f"{k} {v:.1f}억" for k, v in plan["배정"].items())
-            + f" (합계 {plan['합계']:.1f}억 / 전체 {plan['전체']:g}억)")
+        log("  판촉 예산 배분: " + ", ".join(f"{k} {eok(v, 1)}" for k, v in plan["배정"].items())
+            + f" (합계 {eok(plan['합계'], 1)} / 전체 {eok(plan['전체'], None)})")
 
     results = []
     for t in diag.targets:
@@ -560,6 +552,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             if fixes and (fixes[0]["권장값"] == "캠페인 보류" or any(_is_review(f) for f in fixes)):
                 break      # 보류이거나, 예산·허용 범위를 바꿔야만 승인 가능 → 마케터가 자동 채택하지 않음(담당자 확인)
         budget_best = budget_hold = False
+        budget_txt = f"예산 {eok(A.promo_budget, None)}" if A.promo_budget is not None else "현재 조건"
         bl = next((f.get("예산내최선안") for f in rounds[-1]["eval"]["fixes"] if f.get("예산내최선안")), None)
         if bl is not None and rounds[-1]["eval"]["verdict"] == "반려":
             # 예산 최우선: 반려로 끝내지 않고, 예산 안에서 가장 나은 안을 최종 제안으로 만들어 결과를 보여 줌
@@ -573,12 +566,12 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             ev["fixes"] = [f for f in ev["fixes"] if f.get("권장값") != "캠페인 보류"]
             p_ = ev["summary"]["증분영업이익_2개월"]
             cfo = CFOOutput(판정사유=offline_cfo(ev).판정사유,
-                            마케터에게=(f"예산 {A.promo_budget:g}억 안 최선안. 실행 시 2개월 {p_:+.1f}억 예상" +
+                            마케터에게=(f"{budget_txt} 안 최선안. 실행 시 2개월 {eok(p_, 1, True)} 예상" +
                                     (" — 손실이므로 실행 여부는 담당자 판단(보류 권장)" if p_ < 0 else "")))
             rounds.append({"round": len(rounds) + 1, "campaign": camp, "eval": ev, "cfo": cfo, "budget_best": True})
             budget_best = ev["verdict"] == "반려"
             log(f"  {t['대상상품군']} {len(rounds)}안(예산 내 최선): {benefit_label(camp.혜택유형, camp.할인율_퍼센트)}"
-                f" {period_label(camp.기간_주 or brief.weeks)} → 2개월 {p_:+.1f}억")
+                f" {period_label(camp.기간_주 or brief.weeks)} → 2개월 {eok(p_, 1, True)}")
         final = rounds[-1]
         passed = final["eval"]["verdict"] != "반려"
         review = [f for f in final["eval"]["fixes"] if _is_review(f)]
@@ -599,33 +592,33 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             v_ = final["eval"]["summary"]
             lab = benefit_label(final["campaign"].혜택유형, final["campaign"].할인율_퍼센트)
             pl = period_label(final["campaign"].기간_주 or brief.weeks)
-            head = (f"예산 {A.promo_budget:g}억 안 최선안: {lab}{' ' + pl if pl else ''} → 2개월 {v_['증분영업이익_2개월']:+.1f}억 예상"
-                    f"(판촉비 {v_['판촉비']:.1f}억)")
+            head = (f"{budget_txt} 안 최선안: {lab}{' ' + pl if pl else ''} → 2개월 {eok(v_['증분영업이익_2개월'], 1, True)} 예상"
+                    f"(판촉비 {eok(v_['판촉비'], 1)})")
             if plan is not None and plan["배정"].get(t["대상상품군"], 0.0) <= 0 and plan["합계"] > 0:
                 others = ", ".join(k for k, v in plan["배정"].items() if v > 0)
-                head = f"전체 판촉 예산 {plan['전체']:g}억 중 {others} 배정 후 남은 " + head[3:]
+                head = f"전체 판촉 예산 {eok(plan['전체'], None)} 중 {others} 배정 후 남은 " + head[3:]
             concl = head + (" · 손실 예상 — 실행 여부는 담당자 판단(보류 권장)" if v_["증분영업이익_2개월"] < 0 else "")
         elif any(f.get("예산내최선안") for f in final["eval"]["fixes"]) or (
                 brief.promo_budget is not None and any(f.get("권장값") == "캠페인 보류" for f in final["eval"]["fixes"])):
             best = next((f.get("예산내최선안") for f in final["eval"]["fixes"] if f.get("예산내최선안")), None)
             if plan is not None and plan["배정"].get(t["대상상품군"], 0.0) <= 0 and plan["합계"] > 0:
                 others = ", ".join(k for k, v in plan["배정"].items() if v > 0)
-                head = (f"전체 판촉 예산 {plan['전체']:g}억을 2개월 이익이 더 큰 {others}에 먼저 배정 → "
-                        f"남은 {budget_t:.1f}억 안에 승인안 없음 → 캠페인 보류")
+                head = (f"전체 판촉 예산 {eok(plan['전체'], None)}을 2개월 이익이 더 큰 {others}에 먼저 배정 → "
+                        f"남은 {eok(budget_t, 1)} 안에 승인안 없음 → 캠페인 보류")
             elif plan is not None:
-                head = f"전체 판촉 예산 {plan['전체']:g}억 안에 승인안 없음 → 캠페인 보류"
+                head = f"전체 판촉 예산 {eok(plan['전체'], None)} 안에 승인안 없음 → 캠페인 보류"
             else:
                 head = "조건 안에 승인안 없음 → 캠페인 보류"
             if best:
                 lab = benefit_label(best["혜택유형"], best["할인율"] * 100) + (f" {period_label(best['기간'])}" if period_label(best["기간"]) else "")
-                head += f". 예산 안 최선안: {lab}(2개월 {best['영업이익_2개월']:+.1f}억, 판촉비 {best['판촉비']:.1f}억)"
+                head += f". 예산 안 최선안: {lab}(2개월 {eok(best['영업이익_2개월'], 1, True)}, 판촉비 {eok(best['판촉비'], 1)})"
             elif budget_t is not None or brief.promo_budget is not None:
                 # 하루만 해도 예산을 넘음 → 예산 안 최선은 '이번엔 집행하지 않음'(판촉비 0 · 추가 손익 0)
                 budget_hold = True
-                mn = re.search(r"가장 적게 드는 안\((.+?)\)도 판촉비 ([0-9.]+)억", " ".join(f.get("이유", "") for f in final["eval"]["fixes"]))
-                head = head.replace("억 안에 승인안 없음 → 캠페인 보류", "억으로는 하루짜리 행사도 불가")
+                mn = re.search(r"가장 적게 드는 안\((.+?)\)도 판촉비 ([0-9.,]+(?:억|만 원))", " ".join(f.get("이유", "") for f in final["eval"]["fixes"]))
+                head = head.replace(" 안에 승인안 없음 → 캠페인 보류", "으로는 하루짜리 행사도 불가")
                 head += (" → 예산 안 최선: 이번엔 집행하지 않음(판촉비 0 · 추가 손익 0)"
-                         + (f". 가장 적게 드는 안({mn.group(1)})도 {mn.group(2)}억 필요" if mn else ""))
+                         + (f". 가장 적게 드는 안({mn.group(1)})도 {mn.group(2)} 필요" if mn else ""))
             concl = head
         else:
             concl = "할인형·체험형 모두 손익 미달 → 캠페인 보류"

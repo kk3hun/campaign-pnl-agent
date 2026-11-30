@@ -87,13 +87,13 @@ def profit_waterfall(ev):
     from finance import pnl_bridge
     br = pnl_bridge(ev)
     labels = [k.replace(chr(10), " ") for k, _ in br]
-    vals = [v for _, v in br]
+    vals = [v * 100 for _, v in br]          # 억 → 백만원
     fig = go.Figure(go.Waterfall(
         x=labels, measure=["relative"] * (len(br) - 1) + ["total"], y=vals,
-        text=[f"{x:+.2f}억" for x in vals], textposition="outside",
+        text=[f"{x:+,.0f}" for x in vals], textposition="outside",
         increasing=dict(marker_color=GREEN), decreasing=dict(marker_color=RED), totals=dict(marker_color="#f7f8f8"),
         connector=dict(line=dict(color="#2a2b2f"))))
-    return _layout(fig, "증분 영업이익 브리지 (억원)", 330)
+    return _layout(fig, "증분 영업이익 브리지 (백만원)", 330)
 
 
 def round_compare(rounds):
@@ -107,7 +107,8 @@ def round_compare(rounds):
 
 
 def tornado(df):
-    """가정을 ±20% 움직였을 때 2개월 증분 영업이익(억원)."""
+    """가정을 ±20% 움직였을 때 2개월 증분 영업이익(백만원)."""
+    df = df.assign(**{k: df[k] * 100 for k in ("-20%", "+20%", "기준")})
     base = float(df["기준"].iloc[0]) if len(df) else 0.0
     fig = go.Figure()
     fig.add_trace(go.Bar(y=df["가정"].map(term), x=df["-20%"] - base, base=base, orientation="h", name="−20%", marker_color=RED))
@@ -115,12 +116,12 @@ def tornado(df):
     fig.update_layout(barmode="overlay")
     fig.add_vline(x=base, line_color="#f7f8f8")
     fig.add_vline(x=0, line_color="#f27a86", line_dash="dot")
-    return _layout(fig, "민감도: 어떤 가정이 2개월 영업이익을 가장 크게 흔드나 (억원)", 360)
+    return _layout(fig, "민감도: 어떤 가정이 2개월 영업이익을 가장 크게 흔드나 (백만원)", 360)
 
 
 def sim_hist(sim):
-    p = sim["samples"]
+    p = [x * 100 for x in sim["samples"]]      # 억 → 백만원
     fig = go.Figure(go.Histogram(x=p, nbinsx=40, marker_color=BLUE))
     fig.add_vline(x=0, line_color=RED, line_dash="dash", annotation_text=f"흑자 확률 {sim['흑자확률']:.0%}")
-    fig.update_xaxes(title="2개월 증분 영업이익(억원)")
+    fig.update_xaxes(title="2개월 증분 영업이익(백만원)")
     return _layout(fig, f"증가율·M/G·사용률을 흔들어 {sim['실행횟수']:,}회 계산", 360)

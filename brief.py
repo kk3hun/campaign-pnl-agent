@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from config import BENEFITS, CORE_BENEFITS, FIN, GROWTH_GOAL, LOSS_LIMIT_DEFAULT, MKT_DEFAULTS, MKT_GOAL_CAUSE
+from wording import eok
+from config import BENEFITS, FIN, MKT_DEFAULTS, MKT_GOAL_CAUSE
 
 
 FIELD_NAMES = {"goal": "캠페인 목표", "target_growth": "목표 매출 신장률(%)", "ages": "타깃 연령대", "grades": "타깃 고객 등급",
                "gender": "성별", "start_month": "캠페인 시작 월", "season": "연계 시즌·이슈", "weeks": "캠페인 기간(주)",
                "channels": "사용할 수 있는 채널", "allowed_benefits": "쓸 수 있는 혜택 유형", "partner_share": "협력사 협의 분담률",
                "promo_budget": "판촉 예산 · 전체 합계(억원)", "brands": "참여 브랜드·연계 MD", "must_words": "꼭 넣을 말", "banned_words": "쓰지 말 말", "ad_budget": "확정 광고비(억원)",
-               "prev_promo": "전년 동월 사은·에누리 실적(억원)",
-               "loss_limit": "허용 손실(억원, 외형 확대)", "cut_scope": "마진 인하 적용 범위"}
+               "prev_promo": "전년 동월 사은·에누리 실적(억원)"}
 
 
 def _words(s: str) -> list[str]:
@@ -30,19 +30,17 @@ class MarketingBrief:
     season: str = "없음"
     weeks: int = 4
     channels: list[str] = field(default_factory=lambda: list(MKT_DEFAULTS["channels"]))
-    allowed_benefits: list[str] = field(default_factory=lambda: list(CORE_BENEFITS))
+    allowed_benefits: list[str] = field(default_factory=lambda: list(BENEFITS))
     partner_share: float | None = None  # 협력사와 협의된 분담률(있을 때만)
     promo_budget: float | None = None   # 판촉 예산 한도(억원) — 분석 대상 상품군 전체 합계. 없으면 제한 없음
     brands: str = ""
     must_words: str = ""
     banned_words: str = ""
     ad_budget: float = FIN["marketing_cost"]
-    loss_limit: float = LOSS_LIMIT_DEFAULT  # 외형 확대 목표: 상품군별 허용 손실(억원, 2개월)
-    cut_scope: str = "초과분"           # 마진 인하 적용 범위: 초과분 | 전체
     prev_promo: float | None = None     # 전년 동월 사은·에누리 비용 실적(억원, 당사 부담) — 있으면 전년 대비 증감 표시
 
     def __post_init__(self):
-        self.allowed_benefits = [b for b in BENEFITS if b in (self.allowed_benefits or CORE_BENEFITS)] or list(CORE_BENEFITS)
+        self.allowed_benefits = [b for b in BENEFITS if b in (self.allowed_benefits or BENEFITS)] or list(BENEFITS)
         self.weeks = int(min(max(self.weeks or 4, 1), 4))
 
     # ── 상태 ──
@@ -53,9 +51,7 @@ class MarketingBrief:
         for k, v in asdict(self).items():
             if k == "start_month":
                 continue
-            if k == "allowed_benefits" and set(v) == set(CORE_BENEFITS):
-                continue
-            if k in ("loss_limit", "cut_scope") and self.goal != GROWTH_GOAL:
+            if k == "allowed_benefits" and set(v) == set(BENEFITS):
                 continue
             if v != getattr(base, k):
                 out[k] = v
@@ -71,11 +67,6 @@ class MarketingBrief:
     @property
     def banned(self) -> list[str]:
         return _words(self.banned_words)
-
-    @property
-    def growth_mode(self) -> bool:
-        """외형 확대(총매출 순위) 목표인지."""
-        return self.goal == GROWTH_GOAL
 
     @property
     def goal_cause(self) -> str | None:
@@ -115,11 +106,7 @@ class MarketingBrief:
         p["확정 광고비(억원)"] = self.ad_budget
         if self.promo_budget is not None:
             p["판촉 예산 한도(억원)"] = (f"전체 {self.promo_budget:g} — 상품군별 배정은 시스템이 정함. 이 상품군의 배정액 안에서 "
-                                   "판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 투자비)가 들어오는 안만 제출")
-        if self.growth_mode:
-            p["판정 기준(외형 확대)"] = (f"2개월 증분 영업이익 ≥ −{self.loss_limit:g}억(허용 손실) 안에서 점포 순증 총매출 최대. "
-                                   f"'마진인하' 혜택 사용 가능 — 할인율 칸 = 수수료 인하폭(%p, 1~5), 가격 할인 없음, "
-                                   f"적용 범위 {self.cut_scope}")
+                                   "판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 운영비)가 들어오는 안만 제출")
         return p
 
     def labels(self) -> list[str]:
@@ -127,8 +114,7 @@ class MarketingBrief:
         c, out = self.changed(), []
         names = {"goal": "목표", "target_growth": "목표 신장", "ages": "연령", "grades": "등급", "gender": "성별", "season": "시즌",
                  "weeks": "기간", "channels": "채널", "allowed_benefits": "혜택", "partner_share": "협력사 분담", "brands": "브랜드",
-                 "must_words": "꼭 넣을 말", "banned_words": "금지어", "ad_budget": "광고비", "promo_budget": "판촉 예산", "prev_promo": "전년 사은·에누리",
-                 "loss_limit": "허용 손실", "cut_scope": "마진 인하 범위"}
+                 "must_words": "꼭 넣을 말", "banned_words": "금지어", "ad_budget": "광고비", "promo_budget": "판촉 예산", "prev_promo": "전년 사은·에누리"}
         for k, v in c.items():
             if k == "target_growth":
                 v = f"{v:g}%"
@@ -136,8 +122,8 @@ class MarketingBrief:
                 v = f"{v}주"
             elif k == "partner_share":
                 v = f"{v:.0%}"
-            elif k in ("ad_budget", "promo_budget", "prev_promo", "loss_limit"):
-                v = f"{v:g}억"
+            elif k in ("ad_budget", "promo_budget", "prev_promo"):
+                v = f"{eok(v, None)}"
             elif isinstance(v, list):
                 v = "·".join(v)
             out.append(f"{names.get(k, k)} {v}")

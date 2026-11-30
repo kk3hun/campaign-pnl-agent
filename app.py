@@ -39,7 +39,7 @@ _reload_changed_modules()
 import charts  # noqa: E402
 from agents import _get_api_key, run_pipeline
 from brief import MarketingBrief
-from config import (BENEFITS, CORE_BENEFITS, GROWTH_GOAL, LOSS_LIMIT_DEFAULT, CATEGORIES, COMPANIES, DEFAULT_COMPANY, EXCLUDE_FROM_DIAGNOSIS, FIN, FOCUS_MAX, MARGIN, MKT_AGES,
+from config import (BENEFITS, CATEGORIES, COMPANIES, DEFAULT_COMPANY, EXCLUDE_FROM_DIAGNOSIS, FIN, FOCUS_MAX, MARGIN, MKT_AGES,
                     MKT_CHANNELS, MKT_GENDERS, MKT_GOALS, MKT_GRADES, MKT_SEASONS, MKT_WEEKS, MODEL)
 from data_loader import load_excel
 from diagnosis import fmt_growth, pc_status, purchase_status, run_diagnosis
@@ -47,8 +47,8 @@ from finance import (Assumptions, CampaignInput, assumption_register, evaluate, 
                      promo_spend, tornado, within_budget)
 import calibration
 import hashlib
-from wording import benefit_label, glossary_df, term, term_df
-from config import STORE_MONTHLY_GROSS
+from wording import benefit_label, glossary_df, term, term_df, eok
+from config import STORE_COUNT, STORE_MONTHLY, STORE_MONTHLY_GROSS
 from diagnosis import trend_change
 
 
@@ -144,7 +144,7 @@ hr{border-color:var(--line) !important}
 iframe{border-radius:12px}
 </style>""", unsafe_allow_html=True)
 
-BADGE = {"통과": "ok", "반려": "no", "정상": "ok", "확인 필요": "no", "조건부": "cond", "예산 내 최선": "cond", "보류": "cond"}
+BADGE = {"통과": "ok", "반려": "no", "정상": "ok", "확인 필요": "no", "조건부": "cond", "예산 내 최선": "cond", "조건 내 최선": "cond", "보류": "cond"}
 
 
 def mode_badge(t):
@@ -157,7 +157,7 @@ def final_verdict(res):
     if res.get("needs_review"):
         return "조건부"
     if res.get("budget_best"):
-        return "예산 내 최선"
+        return "예산 내 최선" if res.get("배정예산") is not None else "조건 내 최선"
     if res.get("budget_hold"):
         return "보류"
     return res["rounds"][-1]["eval"]["verdict"]
@@ -195,15 +195,18 @@ with st.sidebar:
     mkt_box = st.container()        # 마케팅 설정 — 데이터 기간(시작 월 선택지)을 알아야 해서 데이터를 읽은 뒤 채움
     with st.expander("손익 가정", expanded=False):
         st.caption("매출 · M/G · 분담률 · 판관비")
-        store = st.number_input("3사 월 총매출 (억원)", 1000.0, 100000.0, float(STORE_MONTHLY_GROSS), 500.0,
-                                help="상품군 기준 월 총매출 = 3사 월 총매출 × 상품군 매출 비중. 2025 상반기 17조 6,215억(언론 집계) ÷ 6")
+        store = st.number_input("분석 점포 월 총매출 (억원)", 10.0, 5000.0, float(STORE_MONTHLY), 10.0,
+                                help="분석 단위 = 1개 점포. 상품군 기준 월 총매출 = 점포 월 총매출 × 상품군 매출 비중. "
+                                     "기본값은 3사 평균 점포: 2025 상반기 17조 6,215억(언론 집계) ÷ 6개월 ÷ 57개 점포 ≈ 515억. 실제 점포 매출을 넣으면 그 점포 기준")
         s = st.slider("공동판촉 백화점 분담률(s)", 0.0, 1.0, FIN["dept_share"], 0.05,
                       help="할인 차액 중 백화점이 부담하는 비율. 대규모유통업법상 납품업체 부담은 50% 이하")
         adv = st.slider("광고판촉비율 (순매출 대비)", 0.0, 0.08, FIN["adv_rate"], 0.001, format="%.3f",
-                        help=f"광고판촉비 = 순매출 × 비율 + 캠페인 광고비 {FIN['marketing_cost']:g}억(고정, 마케팅팀 에이전트 변경 불가)")
+                        help=f"광고판촉비 = 순매출 × 비율 + 캠페인 광고비 {eok(FIN['marketing_cost'], None)}(고정, 마케팅팀 에이전트 변경 불가)")
         cfee = st.slider("카드수수료율 (카드결제 비중 80%)", 0.0, 0.04, FIN["card_fee"], 0.001, format="%.3f",
                          help="지급수수료 = 순매출 × 카드결제 비중 80% × 카드수수료율")
-        inv_ = st.number_input("캠페인 투자비 (억원, 5년 정액상각)", 0.0, 50.0, FIN["invest"], 0.5, help="감가상각비 = 투자비 ÷ 5년 ÷ 12 (월)")
+        exp_ = st.number_input("체험행사 운영비 (억원, 점포·월)", 0.0, 5.0, float(BENEFITS["체험행사"]["운영비"]), 0.05,
+                               help="체험 클래스 강사·재료·공간 연출 비용. 행사 기간만큼 그 달 비용으로 반영 (근거 자료 없는 팀 가정)")
+        inv_ = st.number_input("캠페인 시설 투자비 (억원, 5년 정액상각)", 0.0, 5.0, FIN["invest"], 0.05, help="감가상각비 = 투자비 ÷ 5년 ÷ 12 (월)")
         margins = {c: st.slider(f"M/G — {c}", 0.05, 0.40, MARGIN[c], 0.01, help="거래조건 M/G(상품이익률). 상품이익 = 순매출 × M/G") for c in CATEGORIES}
         st.caption("승인 기준")
         max_g = st.slider("일괄 상한", 0.05, 0.50, FIN["max_growth"], 0.01,
@@ -225,7 +228,7 @@ with st.sidebar:
                               help="산업부 「주요 유통업체 매출동향」 엑셀. 비우면 2026년 9월호 기본 데이터")
     with st.expander("용어 정의", expanded=False):
         st.dataframe(glossary_df(), hide_index=True, width="stretch")
-    A_base = dict(store_monthly=store, dept_share=s, margins=margins, max_growth=max_g, z_k=z_k, adv_rate=adv, card_fee=cfee,
+    A_base = dict(store_monthly=store, experience_cost=exp_, dept_share=s, margins=margins, max_growth=max_g, z_k=z_k, adv_rate=adv, card_fee=cfee,
                   invest=inv_, pull_forward=pf, cannibalization=can)
 
 # ── 상단 · 데이터 ─────────────────────────────────────────
@@ -244,15 +247,6 @@ with mkt_box:
     with st.expander("마케팅 설정", expanded=False):
         st.caption("목표 · 타깃 — 비우면 AI 판단")
         goal = st.selectbox("캠페인 목표", MKT_GOALS, help="설정 시 마케팅팀 에이전트가 이 목표 안에서 제안. 진단 원인과 다르면 '진단과의 차이'에 기록")
-        growth = goal == GROWTH_GOAL
-        if growth:
-            loss_limit = st.number_input("허용 손실 · 상품군별 2개월(억원)", 0.0, 200.0, LOSS_LIMIT_DEFAULT, 1.0,
-                                         help="외형 확대 목표: 2개월 증분 영업이익이 −허용 손실 이상인 안 중 점포 순증 총매출이 가장 큰 안을 승인")
-            cut_scope = st.radio("마진 인하 적용 범위", ["초과분", "전체"], horizontal=True,
-                                 format_func=lambda s: "늘어난 매출에만" if s == "초과분" else "행사 기간 매출 전체",
-                                 help="마진 인하 혜택: 수수료(M/G)를 낮춰 주는 매출 범위. 전체면 어차피 팔렸을 매출에도 마진을 깎아 비용이 큼")
-        else:
-            loss_limit, cut_scope = LOSS_LIMIT_DEFAULT, "초과분"
         tgrow = st.number_input("목표 매출 신장률(%)", 0.0, 30.0, 0.0, 0.5, help="0이면 미설정. 입력 시 증가율 상한·손익분기 매출증가율과 비교 표시")
         ages = st.multiselect("타깃 연령대", MKT_AGES, placeholder="비우면 AI 판단")
         grades = st.multiselect("타깃 고객 등급", MKT_GRADES, placeholder="비우면 AI 판단")
@@ -265,32 +259,31 @@ with mkt_box:
         weeks = st.select_slider("캠페인 기간", MKT_WEEKS, value=4, format_func=lambda w: f"{w}주",
                                  help="손익은 월 단위로 계산. 4주 미만이면 예상 매출증가율을 월 기준으로 환산(× 주수/4)")
         channels = st.multiselect("사용할 수 있는 채널", MKT_CHANNELS, default=["알림톡", "앱 푸시"])
-        ben_opts = list(BENEFITS) if growth else CORE_BENEFITS     # 마진 인하는 외형 확대 목표에서만
-        benefits = st.multiselect("쓸 수 있는 혜택 유형", ben_opts, default=ben_opts, format_func=lambda k: "마진 인하" if k == "마진인하" else k,
+        benefits = st.multiselect("쓸 수 있는 혜택 유형", list(BENEFITS), default=list(BENEFITS),
                                   help="마케팅팀 에이전트 제안과 재무팀 에이전트 대안 탐색 모두 이 범위 안에서만")
         has_share = st.toggle("협력사 협의 분담률 적용", value=False)
         pshare = st.slider("협의 분담률(s)", 0.0, 0.5, 0.3, 0.05, help="이 캠페인에만 공동판촉 백화점 분담률 대신 사용") if has_share else None
         brands = st.text_input("참여 브랜드·연계 MD", "", placeholder="예: 신규 입점 브랜드, 팝업")
         must = st.text_input("꼭 넣을 말", "", placeholder="쉼표로 구분")
         banned = st.text_input("쓰지 말 말", "", placeholder="쉼표로 구분 — 문구에서 자동 삭제", help="고객용 알림 문구에서 자동 삭제")
-        ad = st.number_input("확정 광고비(억원)", 0.0, 50.0, float(FIN["marketing_cost"]), 0.5,
+        ad = st.number_input("확정 광고비(억원)", 0.0, 5.0, float(FIN["marketing_cost"]), 0.01,
                              help="담당자가 확정한 예산만 반영. 에이전트는 변경 불가")
         has_prev = st.toggle("전년 동월 사은·에누리 실적 입력", value=False,
                              help="입력하면 이번 승인안의 사은·에누리 비용(당사 부담 기준)을 전년 대비로 표시")
-        prev_promo = (st.number_input("전년 동월 사은·에누리 실적(억원)", 0.0, 500.0, 20.0, 0.5,
+        prev_promo = (st.number_input("전년 동월 사은·에누리 실적(억원)", 0.0, 50.0, 0.4, 0.05,
                                       help="분석 대상 상품군의 전년 같은 달 사은·에누리 비용 합계(당사 부담 기준). 광고비·시설 투자비 제외")
                       if has_prev else None)
         has_budget = st.toggle("판촉 예산 한도 적용", value=False,
                                help="사은·쿠폰 등 판촉 예산은 무한하지 않음. 켜면 판촉비가 한도 안인 안만 승인")
-        pbudget = (st.number_input("판촉 예산 · 전체 합계(억원)", 1.0, 500.0, 30.0, 1.0,
+        pbudget = (st.number_input("판촉 예산 · 전체 합계(억원)", 0.01, 50.0, 0.5, 0.05,
                                    help="분석하는 상품군 전체의 판촉비 합계 한도. 2개월 이익 합계가 최대가 되도록 상품군별로 자동 배분. "
                                         "판촉비 = 매출차감액 + 공동판촉 분담액 + 캠페인 광고비 + 체험행사 투자비(총액)")
                    if has_budget else None)
 brief = MarketingBrief(goal=goal, target_growth=tgrow, ages=ages, grades=grades, gender=gender,
                        start_month="" if start == months_opt[0] else start, season=season, weeks=weeks,
-                       channels=channels or ["알림톡", "앱 푸시"], allowed_benefits=benefits or list(ben_opts),
+                       channels=channels or ["알림톡", "앱 푸시"], allowed_benefits=benefits or list(BENEFITS),
                        partner_share=pshare, brands=brands, must_words=must, banned_words=banned, ad_budget=ad,
-                       promo_budget=pbudget, prev_promo=prev_promo, loss_limit=loss_limit, cut_scope=cut_scope)
+                       promo_budget=pbudget, prev_promo=prev_promo)
 need_focus = pick_mode == "담당 상품군 지정" and not focus
 diag = run_diagnosis(data, focus=focus or None)
 A = Assumptions(**A_base, shares=dict(zip(diag.table["상품군"], diag.table["최근월비중"])))
@@ -303,6 +296,7 @@ if need_focus:
 q_ok = sum(q["결과"] == "정상" for q in data.quality)
 st.markdown(f'<div class="cap">{"업로드 데이터" if up else "산업통상부 2026.9"} · {E(data.period)} · '
             f'품질 {q_ok}/{len(data.quality)} · {E("담당 상품군 " + ", ".join(focus)) if focus else "AI 자동 선정"}'
+            f' · 금액은 점포 1개 기준(월 총매출 {eok(store, 0)})'
             f'{" · 마케팅 설정 " + str(len(brief.changed())) + "개" if not brief.is_default() else ""}</div>', unsafe_allow_html=True)
 for w in data.warnings:
     st.warning(w)
@@ -334,14 +328,13 @@ tabs = st.tabs(["매출 진단", "캠페인 기획", "손익 검증", "결과 �
 def benefit_preview(cat: str, vol: float, A_: Assumptions, br: MarketingBrief) -> pd.DataFrame:
     """허용 혜택 × 혜택률 3·5·7·10%: 증가율 상한에서의 2개월 증분 영업이익과 승인 여부 (분석 실행 전에도 계산)."""
     A2 = replace(A_, marketing_cost=br.ad_budget, promo_budget=br.promo_budget,
-                 **({"dept_share": br.partner_share} if br.partner_share is not None else {}),
-                 **({"objective": "외형", "loss_limit": br.loss_limit, "cut_scope": br.cut_scope} if br.growth_mode else {}))
+                 **({"dept_share": br.partner_share} if br.partner_share is not None else {}))
     B, m, om = A2.base_for(cat), A2.margins.get(cat, 0.2), A2.other_margin(cat)
     rows = []
     for bt in br.allowed_benefits:
-        row = {"혜택 유형": "마진 인하(1·2·3·5%p)" if bt == "마진인하" else bt}
+        row = {"혜택 유형": bt}
         for d0 in (0.03, 0.05, 0.07, 0.10):
-            d = {0.03: 0.01, 0.05: 0.02, 0.07: 0.03, 0.10: 0.05}[d0] if bt == "마진인하" else d0
+            d = d0
             if BENEFITS[bt]["처리"] == "투자형" and d != 0.03:
                 row[f"{d0:.0%}"] = "—"
                 continue
@@ -350,9 +343,9 @@ def benefit_preview(cat: str, vol: float, A_: Assumptions, br: MarketingBrief) -
             fr = br.weeks / 4                                         # 마케팅 설정의 캠페인 기간 반영
             net2 = float(op_delta2(B, g * fr, m, dd, A2.marketing_cost, A2, bt, om, f=fr))
             spend = promo_spend(B, g * fr, m, dd, A2.marketing_cost, A2, bt, fr)["합계"]
-            ok_ = net2 >= A2.profit_floor and within_budget(spend, A2)
-            row[f"{d0:.0%}" if dd else "3%"] = (f"{'● ' if ok_ else '○ '}{net2:+.1f}억 (상한 {g:.1%}"
-                                              + (f" · 판촉비 {spend:.0f}억{' 초과' if not within_budget(spend, A2) else ''}" if A2.promo_budget is not None else "") + ")")
+            ok_ = net2 >= 0 and within_budget(spend, A2)
+            row[f"{d0:.0%}" if dd else "3%"] = (f"{'● ' if ok_ else '○ '}{eok(net2, 1, True)} (상한 {g:.1%}"
+                                              + (f" · 판촉비 {eok(spend, 1)}{' 초과' if not within_budget(spend, A2) else ''}" if A2.promo_budget is not None else "") + ")")
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -515,24 +508,24 @@ with tabs[1]:
     else:
         n_ok = sum(final_verdict(r) == "통과" for r in out["results"])
         n_rev = sum(final_verdict(r) == "조건부" for r in out["results"])
-        n_bb = sum(final_verdict(r) == "예산 내 최선" for r in out["results"])
+        n_bb = sum(final_verdict(r) in ("예산 내 최선", "조건 내 최선") for r in out["results"])
         lead(f"최종안 {len(out['results'])}개 중 {n_ok}개 승인" + (f", {n_rev}개 조건부 승인(담당자 확인 필요)" if n_rev else "")
-             + (f", {n_bb}개 예산 내 최선안(손실 예상)" if n_bb else ""),
+             + (f", {n_bb}개 {'예산' if out.get('budget_plan') else '조건'} 내 최선안(손실 예상)" if n_bb else ""),
              "1차안이 반려되면 재무팀 에이전트가 수정 항목과 권장값을 제시하고, 마케팅팀 에이전트가 재제안함")
         if not brief_run.is_default():
             st.markdown('<div class="chips">' + "".join(f'<span class="chip">{E(x)}</span>' for x in brief_run.labels()) + "</div>",
                         unsafe_allow_html=True)
         bp = out.get("budget_plan")
         if bp:
-            st.markdown(f'<div class="muted" style="margin:-6px 0 14px">판촉 예산 배분 — 전체 {bp["전체"]:g}억 중 승인안 사용 '
-                        f'<b>{bp["사용"]:.1f}억</b> · ' + " · ".join(f"{E(k)} {v:.1f}억" for k, v in bp["배정"].items()) + "</div>",
+            st.markdown(f'<div class="muted" style="margin:-6px 0 14px">판촉 예산 배분 — 전체 {eok(bp["전체"], None)} 중 승인안 사용 '
+                        f'<b>{eok(bp["사용"], 1)}</b> · ' + " · ".join(f"{E(k)} {eok(v, 1)}" for k, v in bp["배정"].items()) + "</div>",
                         unsafe_allow_html=True)
         pp = (out.get("brief") or {}).get("prev_promo")
         if pp:
             used_ = sum(r["rounds"][-1]["eval"]["summary"]["판촉비내역"]["매출차감액"] + r["rounds"][-1]["eval"]["summary"]["판촉비내역"]["공동판촉 분담액"]
                         for r in out["results"] if r["passed"])
-            st.markdown(f'<div class="muted" style="margin:-6px 0 14px">승인안 사은·에누리 비용(당사 부담) <b>{used_:.1f}억</b> · 전년 동월 {pp:g}억 대비 '
-                        f'<b>{(used_ / pp - 1) * 100:+.1f}%</b> ({used_ - pp:+.1f}억)</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="muted" style="margin:-6px 0 14px">승인안 사은·에누리 비용(당사 부담) <b>{eok(used_, 1)}</b> · 전년 동월 {eok(pp, None)} 대비 '
+                        f'<b>{(used_ / pp - 1) * 100:+.1f}%</b> ({eok(used_ - pp, 1, True)})</div>', unsafe_allow_html=True)
         cols = st.columns(len(out["results"]))
         for col, res in zip(cols, out["results"]):
             x = res["rounds"][-1]
@@ -540,8 +533,6 @@ with tabs[1]:
             ben = benefit_label(c.혜택유형, c.할인율_퍼센트) + (f" · {period_label(c.기간_주)}" if period_label(c.기간_주 or 4) else "")
             tgap = (f" · 목표 대비 {ev['campaign']['growth'] * 100 - brief_run.target_growth:+.1f}%p"
                     if brief_run.target_growth else "")
-            if brief_run.growth_mode:       # 외형 확대 목표: 점포 순증 총매출을 함께
-                tgap += f" · 외형 순증 {ev['summary']['외형순증']:+,.0f}억"
             if res.get("budget_hold"):      # 하루짜리 행사도 예산 초과 → 예산 안 최선 = 집행하지 않음 (반려된 안을 최종안처럼 보이지 않게)
                 col.markdown(f"""<div class="card"><div class="muted">{E(res['target']['대상상품군'])} · {mode_badge(res['target'])}</div>
 <h4 style="margin-top:4px">{E(res['target']['대상상품군'])} — 이번 예산으로는 집행하지 않음</h4>
@@ -581,9 +572,10 @@ def pnl_view(ev, key):
     """MD 전후 손익 비교표 + 2개월 보정 + 결론 + 승인 조건표."""
     fp = lambda v: "" if v is None or pd.isna(v) else f"{v:.1%}"  # noqa: E731
     p = ev["pnl"]
-    view = term_df(pd.DataFrame({"항목": p["항목"], "작성 기준": p["작성 기준"], "캠페인 전": p["캠페인 전"].map(lambda v: f"{v:,.1f}"),
-                         "구성비(전)": p["구성비(전)"].map(fp), "캠페인 후": p["캠페인 후"].map(lambda v: f"{v:,.1f}"),
-                         "구성비(후)": p["구성비(후)"].map(fp), "증감액": p["증감액"].map(lambda v: f"{v:+,.1f}"),
+    mw = lambda v, sg="": f"{v * 100:{sg},.0f}"  # noqa: E731  (억 → 백만원)
+    view = term_df(pd.DataFrame({"항목": p["항목"], "작성 기준": p["작성 기준"], "캠페인 전": p["캠페인 전"].map(mw),
+                         "구성비(전)": p["구성비(전)"].map(fp), "캠페인 후": p["캠페인 후"].map(mw),
+                         "구성비(후)": p["구성비(후)"].map(fp), "증감액": p["증감액"].map(lambda v: mw(v, "+")),
                          "증감율": p["증감율"].map(fp), "비고": p["비고"]}))
     st.dataframe(view.style.apply(lambda row: [f"font-weight:700; {ROW_BG}" if row["항목"] in ("순매출", "매출이익", "영업이익")
                                                else "" for _ in row], axis=1),
@@ -591,8 +583,8 @@ def pnl_view(ev, key):
                  column_config={"비고": st.column_config.TextColumn(width="large")})
     v = ev["summary"]
     st.markdown(f"""<div class="card muted">
-<b>2개월 보정</b> 캠페인 월 증분 영업이익 {v['증분영업이익']:+.1f}억 − 수요 선점 {v['앞당김']:.1f}억 − 타 상품군 잠식 {v['잠식']:.1f}억
-= <b>2개월 증분 영업이익 {v['증분영업이익_2개월']:+.1f}억</b></div>""", unsafe_allow_html=True)
+<b>2개월 보정</b> 캠페인 월 증분 영업이익 {eok(v['증분영업이익'], 1, True)} − 수요 선점 {eok(v['앞당김'], 1)} − 타 상품군 잠식 {eok(v['잠식'], 1)}
+= <b>2개월 증분 영업이익 {eok(v['증분영업이익_2개월'], 1, True)}</b></div>""", unsafe_allow_html=True)
     ok = v["증분영업이익_2개월"] >= 0
     st.markdown(f'<div class="verdict">{badge("통과" if ok else "반려")}&nbsp; {E(term(v["결론"]))}</div>', unsafe_allow_html=True)
     st.dataframe(pd.DataFrame([{"승인 조건": term(c_["기준"]), "실제값": term(c_["실제값"]), "결과": "충족" if c_["통과"] else "미달"} for c_ in ev["checks"]])
@@ -616,19 +608,13 @@ with tabs[2]:
         st.markdown(f'<div class="lead">{badge(vd)}&nbsp; 흑자 확률 {v["흑자확률"]:.0%}'
                     f' <span class="m">— {E(pick)} {x["round"]}안, {E(benefit_label(c.혜택유형, c.할인율_퍼센트))} · {mode_badge(res["target"])}</span></div>',
                     unsafe_allow_html=True)
-        if vd in ("조건부", "예산 내 최선", "보류"):
+        if vd in ("조건부", "예산 내 최선", "조건 내 최선", "보류"):
             st.warning(res["conclusion"])
-        if brief_run.growth_mode or c.혜택유형 == "마진인하":
-            g1 = v["외형1억당이익"]
-            st.info(f"외형 — 총매출 {v['증분총매출']:+,.0f}억 · 점포 순증 {v['외형순증']:+,.0f}억(타 상품군 잠식·다음 달 앞당김 제외) · "
-                    f"수수료 매출(상품이익) {v['수수료매출변화']:+.1f}억 · 상품이익률 {v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%}"
-                    + (f" · 외형 1억당 2개월 이익 {g1:+.3f}억" if g1 is not None else "")
-                    + (f" — 허용 손실 {brief_run.loss_limit:g}억 안에서 외형 최대" if brief_run.growth_mode else ""))
         if brief_run.weeks < 4:
             st.info(f"{brief_run.weeks}주 캠페인 — 예상 매출증가율을 월 기준으로 환산(× {brief_run.weeks}/4)해 입력됨: "
                     f"마케팅팀 {c.예상매출증가율_퍼센트:g}% → 손익 계산 {ev['campaign']['growth']:.2%}")
         k = st.columns(3)
-        kpi(k[0], won(v["증분영업이익_2개월"]), "2개월 증분 영업이익", f"캠페인 월 {v['증분영업이익']:+.1f}억")
+        kpi(k[0], won(v["증분영업이익_2개월"]), "2개월 증분 영업이익", f"캠페인 월 {eok(v['증분영업이익'], 1, True)}")
         kpi(k[1], pct(v["손익분기증가율"]), "손익분기 매출증가율", f"예상 {c.예상매출증가율_퍼센트:g}%")
         kpi(k[2], pct(v["증가율상한"]), "증가율 상한", "3개 상한 중 최솟값")
         st.write("")
@@ -638,19 +624,19 @@ with tabs[2]:
             k3 = st.columns(3)
             kpi(k3[0], f"{v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%}", "상품이익률 (총매출 대비)",
                 f"적용 M/G {v['적용MG']:.1%}" if v["처리"] == "M/G조정" else "매출차감형 · M/G 유지")
-            kpi(k3[1], f"{v['기준매출']:,.0f}억", "기준 월 총매출", pick)
+            kpi(k3[1], f"{eok(v['기준매출'], 1)}", "기준 월 총매출", pick)
             sp_ = v["판촉비내역"]
-            kpi(k3[2], f"{v['판촉비']:.1f}억", "판촉비",
-                (f"배정 예산 {v['판촉예산']:.1f}억 {'이내' if v['판촉비'] <= v['판촉예산'] + 1e-9 else '초과'}"
-                 + (f" · 전체 {out['budget_plan']['전체']:g}억" if out.get("budget_plan") else "")
+            kpi(k3[2], f"{eok(v['판촉비'], 1)}", "판촉비",
+                (f"배정 예산 {eok(v['판촉예산'], 1)} {'이내' if v['판촉비'] <= v['판촉예산'] + 1e-9 else '초과'}"
+                 + (f" · 전체 {eok(out['budget_plan']['전체'], None)}" if out.get("budget_plan") else "")
                  if v["판촉예산"] is not None else "예산 한도 없음"))
-            st.caption("판촉비 = " + " + ".join(f"{k} {val:.1f}억" for k, val in sp_.items() if k != "합계" and val))
+            st.caption("판촉비 = " + " + ".join(f"{k} {eok(val, 1)}" for k, val in sp_.items() if k != "합계" and val))
             ef_ = efficiency(v)
             if ef_["매출효율"] is not None:
-                st.caption(f"판촉비 효율 — 판촉비 1억당 증분 매출 {ef_['매출효율']:.1f}억 · 2개월 증분 영업이익 {ef_['이익효율']:+.2f}억 "
+                st.caption(f"판촉비 효율 — 판촉비 1억당 증분 매출 {eok(ef_['매출효율'], 1)} · 2개월 증분 영업이익 {eok(ef_['이익효율'], 2, True)} "
                            "(고효율 행사 선별 기준)")
             st.caption(" · ".join(f"{term(a)} {b:.1%}" for a, b in v["상한내역"].items()))
-            st.markdown(f"##### 캠페인 전후 MD 손익 비교 (억원, 월) — {E(benefit_label(c.혜택유형, c.할인율_퍼센트))}, 예상 매출증가율 {c.예상매출증가율_퍼센트:g}%")
+            st.markdown(f"##### 캠페인 전후 MD 손익 비교 (백만원, 월) — {E(benefit_label(c.혜택유형, c.할인율_퍼센트))}, 예상 매출증가율 {c.예상매출증가율_퍼센트:g}%")
             pnl_view(ev, f"pnl{pick}{ri}")
             if ev.get("margin_adjust") is not None:
                 st.markdown(f"##### 공동판촉 할인 시 적용 M/G 산출",
@@ -665,24 +651,23 @@ with tabs[2]:
     with st.expander("시뮬레이션 — 조건별 증분 영업이익 계산"):
         c1, c2, c3 = st.columns(3)
         cat = c1.selectbox("상품군", [c for c in CATEGORIES if c != "식품"], index=5)
-        bt = c1.selectbox("혜택 유형", list(BENEFITS), format_func=lambda k: f"{'마진 인하' if k == '마진인하' else k} — {BENEFITS[k]['설명']}")
+        bt = c1.selectbox("혜택 유형", list(BENEFITS), format_func=lambda k: f"{k} — {BENEFITS[k]['설명']}")
         d = c2.slider("혜택률(%)", 1.0, 30.0, 10.0, 0.5, help="명목 할인율·혜택 비율") / 100
         g = c2.slider("예상 매출증가율(%)", 0.0, 100.0, 15.0, 0.5, help="캠페인 기간 동안의 증가율") / 100
         sim_w = c3.select_slider("캠페인 기간", MKT_WEEKS, value=brief.weeks, format_func=lambda w: f"{w}주",
                                  help="혜택 비용은 캠페인 기간 매출에만 발생. 손익은 월 단위로 환산")
-        cost = c3.number_input("캠페인 광고비(억원)", 0.0, 50.0, FIN["marketing_cost"], 0.5, help="기준값 미만이면 기준값 적용")
+        cost = c3.number_input("캠페인 광고비(억원)", 0.0, 5.0, FIN["marketing_cost"], 0.01, help="기준값 미만이면 기준값 적용")
         vol = float(diag.table.set_index("상품군").loc[cat, "상대변동성"])
         ci = CampaignInput("시뮬레이션", cat, bt, 0.0 if bt == "체험행사" else d, g * sim_w / 4, cost, weeks=sim_w)
-        sev = evaluate(ci, replace(A, promo_budget=brief.promo_budget, cut_scope=brief.cut_scope,
-                                   **({"objective": "외형", "loss_limit": brief.loss_limit} if brief.growth_mode else {})), vol)
+        sev = evaluate(ci, replace(A, promo_budget=brief.promo_budget), vol)
         sv = sev["summary"]
         st.markdown(f'<div class="lead">{badge(sev["verdict"])}&nbsp; 흑자 확률 {sv["흑자확률"]:.0%}</div>', unsafe_allow_html=True)
         k = st.columns(3)
-        kpi(k[0], won(sv["증분영업이익_2개월"]), "2개월 증분 영업이익", f"기준 월 총매출 {sv['기준매출']:,.0f}억")
+        kpi(k[0], won(sv["증분영업이익_2개월"]), "2개월 증분 영업이익", f"기준 월 총매출 {eok(sv['기준매출'], 0)}")
         kpi(k[1], pct(sv["손익분기증가율"]), "손익분기 매출증가율")
         kpi(k[2], pct(sv["증가율상한"]), "증가율 상한", "3개 상한 중 최솟값")
         st.caption(" · ".join(f"{term(a_)} {b_:.1%}" for a_, b_ in sv["상한내역"].items())
-                   + f" · 판촉비 {sv['판촉비']:.1f}억" + (f" / 예산 {sv['판촉예산']:g}억" if sv["판촉예산"] is not None else ""))
+                   + f" · 판촉비 {eok(sv['판촉비'], 1)}" + (f" / 예산 {eok(sv['판촉예산'], None)}" if sv["판촉예산"] is not None else ""))
         if sev["fixes"]:
             st.warning("재무팀 에이전트 권장안 — " + " / ".join(
                 f"{term(f['칸'])}: {f['현재값'] if isinstance(f['현재값'], str) else pct(f['현재값'])} → "
@@ -718,7 +703,7 @@ with tabs[3]:
                 if miss_:
                     st.warning("작성 점검 — " + ", ".join(miss_) + ". 필수 항목이 비면 검토 대상에서 제외될 수 있음 (마케팅 설정에서 보완)")
                 st.dataframe(pt_.style.format({"당사 분담율": "{:.0%}", "신장률": "{:+.1%}", **{k_: "{:,.1f}" for k_ in
-                             ["매출 추정", "사은 비용 추정(당사 부담)", "에누리 추정", "프로모션비용 계", "광고비·투자비", "평시 매출", "증감액"]}},
+                             ["매출 추정", "사은 비용 추정(당사 부담)", "에누리 추정", "프로모션비용 계", "광고비·운영비", "평시 매출", "증감액"]}},
                              na_rep=""), hide_index=True, width="stretch")
         with st.expander("보고서 미리 보기", expanded=True):
             st.iframe(html_doc, height=1500)   # 보고서 미리 보기 (보고서 HTML은 값마다 이스케이프됨)

@@ -72,20 +72,22 @@ def waterfall(ev, w=3.7, h=2.8):
     from finance import pnl_bridge
     br = pnl_bridge(ev)
     fig, ax = plt.subplots(figsize=(w, h))
+    br = [(k, v * 100) for k, v in br]          # 억 → 백만원
+    off = max([abs(v) for _, v in br] + [1e-9]) * 0.03
     run = 0
     for i, (lab, val) in enumerate(br[:-1]):
         ax.bar(i, val, bottom=run if val >= 0 else run + val, color=GREEN if val >= 0 else RED, width=0.62)
-        ax.text(i, run + val + (0.04 if val >= 0 else -0.04), f"{val:+.2f}", ha="center",
+        ax.text(i, run + val + (off if val >= 0 else -off), f"{val:+,.0f}", ha="center",
                 va="bottom" if val >= 0 else "top", fontsize=7)
         run += val
     n = len(br) - 1
     tot = br[-1][1]
     ax.bar(n, tot, color=NAVY if tot >= 0 else RED, width=0.62)
-    ax.text(n, tot + (0.04 if tot >= 0 else -0.04), f"{tot:+.2f}", ha="center", va="bottom" if tot >= 0 else "top",
+    ax.text(n, tot + (off if tot >= 0 else -off), f"{tot:+,.0f}", ha="center", va="bottom" if tot >= 0 else "top",
             fontsize=7.5, fontweight="bold")
     ax.axhline(0, color="#888", lw=0.8)
     ax.set_xticks(range(len(br)), [k for k, _ in br], fontsize=6.8)
-    ax.set_title("증분 영업이익 브리지(억원)")
+    ax.set_title("증분 영업이익 브리지(백만원)")
     return fig
 
 

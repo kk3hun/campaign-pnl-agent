@@ -109,14 +109,20 @@ def test_pnl_consistency_and_two_month():
     assert 0 <= s["흑자확률"] <= 1
 
 
-def test_cfo_alternatives_follow_order():
+def test_cfo_alternatives_maximize_profit():
     _, _, A, vol = setup()
     alt_h = best_alternative(CampaignInput("t", "가정용품", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["가정용품"])
     alt_j = best_alternative(CampaignInput("t", "잡화", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["잡화"])
-    assert alt_h["혜택유형"] == "체험행사"                         # 저마진: 할인형 대안 없음 → 비할인형
-    assert alt_j["혜택유형"] == "사은행사"                         # 할인형 대안이 있으면 그쪽을 먼저
+    assert alt_h["혜택유형"] == "체험행사"                         # 저마진: 할인형 대안 없음 → 비할인형(운영비 500만 원)
+    assert alt_j["혜택유형"] == "체험행사"                         # 혜택 순서와 무관하게 2개월 이익이 가장 큰 안
+    only = best_alternative(CampaignInput("t", "잡화", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["잡화"],
+                            ["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트"])
+    assert only["혜택유형"] == "사은행사" and only["영업이익_2개월"] < alt_j["영업이익_2개월"]   # 체험행사를 빼면 사은행사
     ev = evaluate(CampaignInput("t", "가정용품", "체험행사", 0.0, alt_h["증가율"], A.marketing_cost), A, vol["가정용품"])
-    assert ev["verdict"] == "통과" and ev["summary"]["감가상각비"] > 0
+    assert ev["verdict"] == "통과" and ev["summary"]["감가상각비"] == 0 and ev["summary"]["판촉비내역"]["체험행사 운영비"] == A.experience_cost
+    from dataclasses import replace as _rp
+    dear = _rp(A, experience_cost=0.2)                         # 운영비가 2,000만 원이면 가정용품은 승인안 없음
+    assert best_alternative(CampaignInput("t", "가정용품", "공동판촉할인", 0.10, 0.15, A.marketing_cost), dear, vol["가정용품"]) is None
 
 
 # ── ⑨⑩ 진단·보정 ──
@@ -195,7 +201,9 @@ class FakeClient:
 
 
 def test_mock_llm_full_loop_with_tools_and_rules():
+    from dataclasses import replace as _rp
     _, dg, A, _ = setup()
+    A = _rp(A, experience_cost=0.0)        # 루프·입력 규칙 확인용: 체험행사가 승인되는 조건
     out = run_pipeline(dg, A, log=lambda *a: None, client=FakeClient())
     assert out["mode"].startswith("Claude")
     for r in out["results"]:
@@ -206,7 +214,9 @@ def test_mock_llm_full_loop_with_tools_and_rules():
 
 
 def test_mock_llm_failure_falls_back():
+    from dataclasses import replace as _rp
     _, dg, A, _ = setup()
+    A = _rp(A, experience_cost=0.0)
     out = run_pipeline(dg, A, log=lambda *a: None, client=FakeClient(fail_parse=3))   # 진단 단계 3회 연속 실패
     assert any("① 진단" in f and "대체됨" in f for f in out["fallbacks"])
     assert sum(1 for x in out["llm_log"] if x["결과"].startswith("실패")) == 3
@@ -237,7 +247,9 @@ def test_default_brief_matches_previous_results():
     new, _, _ = _run()
     assert _fingerprint(old) == _fingerprint(new)
     assert [t["대상상품군"] for t in dg.targets] == ["가정용품", "잡화"]
-    assert [r["rounds"][-1]["eval"]["verdict"] for r in new["results"]] == ["통과", "통과"]
+    # 점포 기준·체험행사 운영비 500만 원·이익 최대 대안: 두 상품군 모두 체험행사로 승인
+    assert [r["passed"] for r in new["results"]] == [True, True]
+    assert [r["rounds"][-1]["campaign"].혜택유형 for r in new["results"]] == ["체험행사", "체험행사"]
     assert all(t["선정방식"] == "자동(부진)" and t["캠페인과제"] == "부진 회복" for t in dg.targets)
 
 
@@ -324,21 +336,20 @@ def test_short_campaign_growth_converted_to_month():
 
 
 def test_ad_budget_fixed_by_brief():
-    out, _, _ = _run(client=ChannelFake(), ad_budget=5.0)
+    out, _, _ = _run(client=ChannelFake(), ad_budget=0.08)
     for r in out["results"]:
         for x in r["rounds"]:
-            assert x["campaign"].마케팅비용_억원 == 5.0 and x["eval"]["summary"]["광고비"] == 5.0
+            assert x["campaign"].마케팅비용_억원 == 0.08 and x["eval"]["summary"]["광고비"] == 0.08
 
 
 # ── 판촉 예산 · 체험행사 표시 ──
 def test_promo_budget_limits_approval():
-    out, A, _ = _run(promo_budget=40.0)
+    out, A, _ = _run(promo_budget=0.12)
     res = {r["target"]["대상상품군"]: r for r in out["results"]}
-    # 가정용품: 할인형은 손익 미달, 체험행사는 투자비 60억이 예산 초과 → 보류(예산 사유)
-    assert not res["가정용품"]["passed"] and "판촉 예산" in res["가정용품"]["conclusion"]
-    # 잡화: 사은행사 3% 판촉비 27.8억 ≤ 40억 → 승인, 승인 조건에 예산 항목 포함
+    # 1,200만 원이면 체험행사(판촉비 1,000만 원) 하나만 가능 → 2개월 이익이 더 큰 잡화에 배정, 가정용품은 승인 안 됨
+    assert not res["가정용품"]["passed"]
     fin = res["잡화"]["rounds"][-1]["eval"]
-    assert fin["verdict"] == "통과" and fin["summary"]["판촉비"] <= 40.0
+    assert fin["verdict"] == "통과" and fin["summary"]["판촉비"] <= 0.12
     assert any(c["기준"] == "판촉비 ≤ 판촉 예산" and c["통과"] for c in fin["checks"])
     for r in out["results"]:
         for x in r["rounds"]:
@@ -355,7 +366,7 @@ def test_promo_spend_components_match_pnl():
     L = pnl_lines(B, 0.0648, m, 0.03, A.marketing_cost, A, "사은행사")
     assert approx(sp["매출차감액"], L["매출차감액"][1], 1e-9) and sp["공동판촉 분담액"] == 0.0
     sp2 = promo_spend(B, 0.0, m, 0.0, A.marketing_cost, A, "체험행사")
-    assert sp2["투자비(총액)"] == 60.0 and approx(sp2["합계"], 60.0 + A.marketing_cost, 1e-9)
+    assert sp2["체험행사 운영비"] == A.experience_cost and approx(sp2["합계"], A.experience_cost + A.marketing_cost, 1e-9)
     sp3 = promo_spend(B, 0.15, m, 0.10, A.marketing_cost, A, "공동판촉할인")
     assert sp3["공동판촉 분담액"] > 0 and sp3["매출차감액"] == 0.0
 
@@ -369,14 +380,14 @@ def test_no_budget_means_no_budget_check():
 
 def test_experience_label_has_no_zero_percent():
     from wording import benefit_label
-    assert "0%" not in benefit_label("체험행사", 0.0) and "투자비 60억" in benefit_label("체험행사", 0.0)
+    assert "0%" not in benefit_label("체험행사", 0.0) and "할인 없음" in benefit_label("체험행사", 0.0)
     assert benefit_label("사은행사", 3.0) == "사은행사 3%"
 
 
 # ── 조건 안에 승인안이 없을 때도 CFO가 무엇을 바꿀지 제시 ──
 def test_budget_first_gives_best_plan_within_budget():
     """예산 최우선: 예산 안 승인안이 없으면 반려로 끝내지 않고, 예산 안 최선안을 최종안으로 만들어 결과를 보여 줌."""
-    for bud in (10.0, 5.0):
+    for bud in (0.18, 0.09):
         out, _, _ = _run(focus=["여성캐주얼"], promo_budget=bud)
         r = out["results"][0]
         last = r["rounds"][-1]
@@ -394,7 +405,7 @@ def test_budget_fit_limited_run_label():
 
 
 def test_no_feasible_plan_reports_minimum_spend():
-    out, _, _ = _run(focus=["잡화"], allowed_benefits=["에누리쿠폰"], promo_budget=1.0)
+    out, _, _ = _run(focus=["잡화"], allowed_benefits=["에누리쿠폰"], promo_budget=0.01)
     r = out["results"][0]
     reason = r["rounds"][-1]["eval"]["fixes"][0]["이유"]
     assert "판촉비" in reason and "필요" in reason
@@ -415,7 +426,7 @@ def test_short_campaign_costs_only_campaign_period():
 def test_alternatives_respect_budget_and_period():
     from finance import best_alternative
     _, _, A0, vol = setup()
-    for bud in (15.0, 25.0, 40.0):
+    for bud in (0.3, 0.45, 0.7):
         A = A0.__class__(**{**A0.__dict__, "promo_budget": bud})
         camp = CampaignInput("t", "잡화", "공동판촉할인", 0.10, 0.15, A.marketing_cost)
         alt = best_alternative(camp, A, vol["잡화"])
@@ -434,7 +445,7 @@ def test_least_loss_reports_breakeven_and_cap():
 
 # ── 판촉 예산 = 전체 합계 한도 ──
 def test_total_budget_is_shared_across_categories():
-    for bud in (30.0, 70.0, 150.0):
+    for bud in (0.5, 1.2, 2.6):
         out, _, _ = _run(promo_budget=bud)
         used = sum(r["rounds"][-1]["eval"]["summary"]["판촉비"] for r in out["results"] if r["passed"])
         assert used <= bud + 1e-9, (bud, used)
@@ -444,9 +455,9 @@ def test_total_budget_is_shared_across_categories():
 def test_total_budget_goes_to_higher_profit_first():
     from finance import allocate_budget
     _, dg, A0, vol = setup()
-    A = A0.__class__(**{**A0.__dict__, "promo_budget": 70.0})
+    A = A0.__class__(**{**A0.__dict__, "promo_budget": 0.12})
     plan = allocate_budget([(c, vol[c]) for c in ("가정용품", "잡화")], A)
-    assert plan["합계"] <= 70.0 + 1e-9
+    assert plan["합계"] <= 0.12 + 1e-9
     chosen = [x for x in plan["선택"].values() if x]
     # 둘 다 할 수 없으면 2개월 이익이 더 큰 쪽 하나
     assert len(chosen) == 1 and chosen[0]["영업이익_2개월"] >= 0
@@ -465,7 +476,7 @@ def test_plan_table_matches_campaign_cost_and_sales():
         assert approx(rows["평시 매출"].sum() / 100, v["기준매출"], 0.01)          # 주차 합 = 월 매출
         sp = v["판촉비내역"]
         assert approx(rows["프로모션비용 계"].sum() / 100, sp["매출차감액"] + sp["공동판촉 분담액"], 0.01)
-        assert approx((rows["프로모션비용 계"].sum() + rows["광고비·투자비"].sum()) / 100, v["판촉비"], 0.01)
+        assert approx((rows["프로모션비용 계"].sum() + rows["광고비·운영비"].sum()) / 100, v["판촉비"], 0.01)
 
 
 def test_plan_table_week_split_and_checks():
@@ -485,49 +496,9 @@ def test_budget_hold_is_not_in_plan_and_prev_promo_is_optional():
     from promo_plan import plan_table
     assert MarketingBrief().is_default() and not MarketingBrief(prev_promo=20.0).is_default()
     _, _, A, _ = setup()
-    out, _, _ = _run(promo_budget=30.0)
+    out, _, _ = _run(promo_budget=0.12)
     pt = plan_table(out, A, "2026-12")
     assert "가정용품" not in set(pt["상품군"])                                    # 집행하지 않음은 계획에서 제외
-
-
-# ── 마진 인하 · 외형 확대 목표 ──
-def test_margin_cut_cost_depends_on_scope():
-    from finance import op_delta2, promo_spend
-    _, _, A0, _ = setup()
-    B, m, om = A0.base_for("잡화"), A0.margins["잡화"], A0.other_margin("잡화")
-    excess = A0.__class__(**{**A0.__dict__, "cut_scope": "초과분"})
-    whole = A0.__class__(**{**A0.__dict__, "cut_scope": "전체"})
-    # 매출이 안 늘면: 초과분은 광고비만 손해, 전체는 기존 매출 전체에 마진을 깎아 줌
-    assert approx(float(op_delta2(B, 0.0, m, 0.02, A0.marketing_cost, excess, "마진인하", om)), -A0.marketing_cost, 1e-9)
-    loss_whole = float(op_delta2(B, 0.0, m, 0.02, A0.marketing_cost, whole, "마진인하", om))
-    assert approx(loss_whole, -A0.marketing_cost - B / A0.vat * 0.02, 1e-6)
-    sp = promo_spend(B, 0.10, m, 0.02, A0.marketing_cost, excess, "마진인하")
-    assert approx(sp["마진 인하분"], B * 0.10 / A0.vat * 0.02, 1e-9) and sp["매출차감액"] == 0.0
-
-
-def test_margin_cut_only_in_growth_goal():
-    from brief import MarketingBrief
-    from config import CORE_BENEFITS
-    assert "마진인하" not in MarketingBrief().allowed_benefits and MarketingBrief().is_default()
-    out, _, _ = _run()
-    assert all(x["campaign"].혜택유형 != "마진인하" for r in out["results"] for x in r["rounds"])
-
-
-def test_growth_goal_maximizes_store_gross_within_loss_limit():
-    from config import GROWTH_GOAL
-    base, _, _ = _run()
-    for kw in ({}, {"cut_scope": "전체"}, {"cut_scope": "전체", "loss_limit": 60.0}, {"promo_budget": 30.0}):
-        out, _, _ = _run(goal=GROWTH_GOAL, **kw)
-        lim = kw.get("loss_limit", 10.0)
-        for r, r0 in zip(out["results"], base["results"]):
-            v = r["rounds"][-1]["eval"]["summary"]
-            if r["passed"]:
-                assert v["증분영업이익_2개월"] >= -lim - 1e-9                       # 허용 손실 안
-                if "promo_budget" not in kw:
-                    assert v["외형순증"] >= r0["rounds"][-1]["eval"]["summary"]["외형순증"] - 1e-6   # 이익 기준보다 외형이 작지 않음
-            assert v["외형순증"] <= v["증분총매출"] + 1e-9                            # 잠식·앞당김을 뺀 점포 순증
-    out, _, _ = _run(goal=GROWTH_GOAL)
-    assert any(r["rounds"][-1]["campaign"].혜택유형 == "마진인하" for r in out["results"])
 
 
 if __name__ == "__main__":

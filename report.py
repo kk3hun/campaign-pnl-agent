@@ -14,7 +14,7 @@ import report_charts as rc
 import calibration
 from diagnosis import fmt_growth, pc_status, purchase_status, trend_change
 from config import DEFAULT_COMPANY
-from wording import LABELS, benefit_label, glossary_df, term
+from wording import LABELS, benefit_label, eok, glossary_df, term
 from finance import Assumptions, assumption_register
 
 E = html.escape
@@ -26,7 +26,7 @@ def pct(x, d=1):
 
 
 def won(x):
-    return f"{x:+,.1f}억" if x < 0 else f"{x:,.1f}억"
+    return eok(x, 1)
 
 
 def _img(fig, width="100%"):
@@ -82,11 +82,11 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:to
 
 def _pnl_df(ev):
     p = ev["pnl"]
-    f2 = lambda v: f"{v:,.1f}"  # noqa: E731
+    f2 = lambda v: f"{v * 100:,.0f}"  # noqa: E731  (억 → 백만원)
     fp = lambda v: "" if v is None or pd.isna(v) else f"{v:.1%}"  # noqa: E731
     return pd.DataFrame({"항목": p["항목"].str.strip(), "작성 기준": p["작성 기준"], "캠페인 전": p["캠페인 전"].map(f2),
                          "구성비": p["구성비(전)"].map(fp), "캠페인 후": p["캠페인 후"].map(f2), "구성비 ": p["구성비(후)"].map(fp),
-                         "증감액": p["증감액"].map(lambda v: f"{v:+,.1f}"), "증감율": p["증감율"].map(fp), "비고": p["비고"]})
+                         "증감액": p["증감액"].map(lambda v: f"{v * 100:+,.0f}"), "증감율": p["증감율"].map(fp), "비고": p["비고"]})
 
 
 def _division_df(diag, data):
@@ -152,8 +152,8 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
         tasks = " · ".join(f"{t['대상상품군']} {t.get('상태', '')}/{t.get('캠페인과제', '')}" for t in diag.targets)
         chips = " · ".join(E(x) for x in bf.labels()) or "기본값"
         bp = out.get("budget_plan")
-        bud = (f"<br><b>판촉 예산 배분</b> 전체 {bp['전체']:g}억 중 승인안 사용 {bp['사용']:.1f}억 · "
-               + " · ".join(f"{E(k)} {v:.1f}억" for k, v in bp["배정"].items())) if bp else ""
+        bud = (f"<br><b>판촉 예산 배분</b> 전체 {eok(bp['전체'], None)} 중 승인안 사용 {eok(bp['사용'], 1)} · "
+               + " · ".join(f"{E(k)} {eok(v, 1)}" for k, v in bp["배정"].items())) if bp else ""
         P.append(f"""<section class="summary"><b>분석 대상·선정방식</b> {E(mode_txt)} <span class="note">({E(tasks)})</span><br>
 <b>마케팅 설정</b> {chips}{bud}</section>""")
 
@@ -206,8 +206,8 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
             P.append(f"""<div class="campaign"><h3>{E(c.대상상품군)} {x['round']}안 — {E(benefit_label(c.혜택유형, c.할인율_퍼센트))}, 예상 증가율 {c.예상매출증가율_퍼센트:g}%
 <span class="b {BADGE[ev['verdict']]}">{E(LABELS.get(ev['verdict'], ev['verdict']))}</span></h3>
 {_tbl(_pnl_df(ev), cls='t pnl')}
-<p class="note">2개월 보정: 캠페인 월 {v['증분영업이익']:+.1f}억 − 다음 달 앞당김 {v['앞당김']:.1f}억 − 타 상품군 잠식 {v['잠식']:.1f}억 = <b>{v['증분영업이익_2개월']:+.1f}억</b>
- · 기준 매출 {v['기준매출']:,.0f}억(3사 월 총매출 × 비중)</p>
+<p class="note">2개월 보정: 캠페인 월 {eok(v['증분영업이익'], 1, True)} − 다음 달 앞당김 {eok(v['앞당김'], 1)} − 타 상품군 잠식 {eok(v['잠식'], 1)} = <b>{eok(v['증분영업이익_2개월'], 1, True)}</b>
+ · 기준 매출 {eok(v['기준매출'], 1)}(점포 월 총매출 × 비중)</p>
 <p class="verdict {'ok' if ok else 'no'}">✔ {E(v['결론'])} 흑자 확률 {v['흑자확률']:.0%}.</p>
 {_tbl(chk, badge_cols=('결과',))}
 <p class="note">상품이익률 {v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%} · 손익분기 매출증가율 {pct(v['손익분기증가율'])} · 손익분기 M/G {pct(v['필요MG'])}</p>
@@ -254,7 +254,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
             P.append("<h2>부록 C. 데이터 출처</h2>" + _tbl(pd.DataFrame(list(data.meta.items()), columns=["항목", "내용"])))
     P.append("<h2>부록 D. 용어 정의</h2>" + _tbl(glossary_df()))
     P.append(f"""<footer>본 보고서의 M/G·기준 매출 등은 공개 자료 기반 가정값이며 {E(company)} 사내 수치가 아님.
-진단 데이터는 롯데·현대·신세계 3사 합계 기준. 가설 페르소나는 실제 도입 시 CRM 세분화로 대체.</footer></div></body></html>""")
+진단(증감률) 데이터는 롯데·현대·신세계 3사 합계 기준, 금액은 점포 1개 기준(월 총매출 {eok(A.store_monthly, 0)}, 기본 3사 평균 점포). 가설 페르소나는 실제 도입 시 CRM 세분화로 대체.</footer></div></body></html>""")
     return term(chr(10).join(P))   # 표준 용어로 통일 (판정 배지는 LABELS로 별도)
 
 
