@@ -79,6 +79,9 @@ html, body, .stMarkdown p{font-size:14px}
 [data-testid="stHeader"]{background:transparent}
 .block-container{padding-top:2.6rem;padding-bottom:4rem;max-width:1180px}
 #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"]{visibility:hidden}
+/* 툴바는 숨겨도 사이드바 다시 열기 버튼(«/»)은 보이게 */
+[data-testid="stExpandSidebarButton"]{visibility:visible !important;color:var(--sub) !important;background:var(--card);border:1px solid var(--line);border-radius:8px}
+[data-testid="stExpandSidebarButton"]:hover{color:var(--ink) !important;border-color:var(--acc)}
 h1,h2,h3,h4,h5{color:var(--ink) !important;letter-spacing:-0.02em}
 /* 사이드바 */
 [data-testid="stSidebar"]{background:#0b0c0e;border-right:1px solid var(--line)}
