@@ -452,6 +452,44 @@ def test_total_budget_goes_to_higher_profit_first():
     assert len(chosen) == 1 and chosen[0]["영업이익_2개월"] >= 0
 
 
+# ── 사은 계획 회신 양식 (주차별) ──
+def test_plan_table_matches_campaign_cost_and_sales():
+    from promo_plan import plan_table
+    out, _, _ = _run()
+    _, _, A, _ = setup()
+    pt = plan_table(out, A, "2026-12")
+    for r in out["results"]:
+        v = r["rounds"][-1]["eval"]["summary"]
+        rows = pt[pt["상품군"] == r["target"]["대상상품군"]]
+        assert list(rows["주차"]) == ["1주차", "2주차", "3주차", "4주차"]          # 4주면 주차별로 분리
+        assert approx(rows["평시 매출"].sum() / 100, v["기준매출"], 0.01)          # 주차 합 = 월 매출
+        sp = v["판촉비내역"]
+        assert approx(rows["프로모션비용 계"].sum() / 100, sp["매출차감액"] + sp["공동판촉 분담액"], 0.01)
+        assert approx((rows["프로모션비용 계"].sum() + rows["광고비·투자비"].sum()) / 100, v["판촉비"], 0.01)
+
+
+def test_plan_table_week_split_and_checks():
+    from promo_plan import week_spans
+    assert week_spans("2026-12", 4)[-1] == ("12/22~12/31", 10)
+    assert [d for _, d in week_spans("2026-12", 2)] == [7, 7] and week_spans("2026-12", 3 / 7) == [("12/1~12/3", 3)]
+    from promo_plan import plan_table
+    _, _, A, _ = setup()
+    out, _, _ = _run(brands="신규 입점 브랜드")
+    assert set(plan_table(out, A, "2026-12")["작성 점검"]) == {"충족"}
+    out, _, _ = _run()
+    assert all("참여 브랜드 미기재" in x for x in plan_table(out, A, "2026-12")["작성 점검"])
+
+
+def test_budget_hold_is_not_in_plan_and_prev_promo_is_optional():
+    from brief import MarketingBrief
+    from promo_plan import plan_table
+    assert MarketingBrief().is_default() and not MarketingBrief(prev_promo=20.0).is_default()
+    _, _, A, _ = setup()
+    out, _, _ = _run(promo_budget=30.0)
+    pt = plan_table(out, A, "2026-12")
+    assert "가정용품" not in set(pt["상품군"])                                    # 집행하지 않음은 계획에서 제외
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

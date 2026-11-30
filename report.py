@@ -278,6 +278,11 @@ def to_excel_bytes(diag, out: dict, A: Assumptions | None = None, data=None) -> 
             ev = r["rounds"][-1]["eval"]
             name = r["target"]["대상상품군"][:8]
             ev["pnl"].to_excel(xw, sheet_name=f"{name}_전후손익", index=False)
+        from promo_plan import plan_table
+        month = str(pd.Period(str(data.growth.index[-1]), freq="M") + 1) if data is not None else None
+        pt = plan_table(out, A, month)
+        if not pt.empty:   # 실무 회신 양식(주차별 사은·에누리 계획) — 금액 단위 백만원, 추정치
+            pt.to_excel(xw, sheet_name="사은계획(회신양식)", index=False)
         assumption_register(A).to_excel(xw, sheet_name="가정값", index=False)
         if data is not None:
             pd.DataFrame(data.quality).to_excel(xw, sheet_name="데이터품질", index=False)

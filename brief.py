@@ -10,7 +10,8 @@ from config import BENEFITS, FIN, MKT_DEFAULTS, MKT_GOAL_CAUSE
 FIELD_NAMES = {"goal": "캠페인 목표", "target_growth": "목표 매출 신장률(%)", "ages": "타깃 연령대", "grades": "타깃 고객 등급",
                "gender": "성별", "start_month": "캠페인 시작 월", "season": "연계 시즌·이슈", "weeks": "캠페인 기간(주)",
                "channels": "사용할 수 있는 채널", "allowed_benefits": "쓸 수 있는 혜택 유형", "partner_share": "협력사 협의 분담률",
-               "promo_budget": "판촉 예산 · 전체 합계(억원)", "brands": "참여 브랜드·연계 MD", "must_words": "꼭 넣을 말", "banned_words": "쓰지 말 말", "ad_budget": "확정 광고비(억원)"}
+               "promo_budget": "판촉 예산 · 전체 합계(억원)", "brands": "참여 브랜드·연계 MD", "must_words": "꼭 넣을 말", "banned_words": "쓰지 말 말", "ad_budget": "확정 광고비(억원)",
+               "prev_promo": "전년 동월 사은·에누리 실적(억원)"}
 
 
 def _words(s: str) -> list[str]:
@@ -35,6 +36,7 @@ class MarketingBrief:
     must_words: str = ""
     banned_words: str = ""
     ad_budget: float = FIN["marketing_cost"]
+    prev_promo: float | None = None     # 전년 동월 사은·에누리 비용 실적(억원, 당사 부담) — 있으면 전년 대비 증감 표시
 
     def __post_init__(self):
         self.allowed_benefits = [b for b in BENEFITS if b in (self.allowed_benefits or list(BENEFITS))] or list(BENEFITS)
@@ -111,7 +113,7 @@ class MarketingBrief:
         c, out = self.changed(), []
         names = {"goal": "목표", "target_growth": "목표 신장", "ages": "연령", "grades": "등급", "gender": "성별", "season": "시즌",
                  "weeks": "기간", "channels": "채널", "allowed_benefits": "혜택", "partner_share": "협력사 분담", "brands": "브랜드",
-                 "must_words": "꼭 넣을 말", "banned_words": "금지어", "ad_budget": "광고비", "promo_budget": "판촉 예산"}
+                 "must_words": "꼭 넣을 말", "banned_words": "금지어", "ad_budget": "광고비", "promo_budget": "판촉 예산", "prev_promo": "전년 사은·에누리"}
         for k, v in c.items():
             if k == "target_growth":
                 v = f"{v:g}%"
@@ -119,7 +121,7 @@ class MarketingBrief:
                 v = f"{v}주"
             elif k == "partner_share":
                 v = f"{v:.0%}"
-            elif k in ("ad_budget", "promo_budget"):
+            elif k in ("ad_budget", "promo_budget", "prev_promo"):
                 v = f"{v:g}억"
             elif isinstance(v, list):
                 v = "·".join(v)

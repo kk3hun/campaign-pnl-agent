@@ -285,7 +285,7 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
     spend = promo_spend(B, g, m, d, c, A, bt, fr)
 
     summary = {
-        "기준매출": B, "증분영업이익": net, "앞당김": pf, "잠식": can, "증분영업이익_2개월": net2,
+        "기준매출": B, "증분총매출": float(L["총매출"][1] - L["총매출"][0]), "증분영업이익": net, "앞당김": pf, "잠식": can, "증분영업이익_2개월": net2,
         "증분매출이익": float(L["매출이익"][1] - L["매출이익"][0]), "증분판관비": float(L["판매관리비"][1] - L["판매관리비"][0]),
         "증분상품이익": float(L["상품이익"][1] - L["상품이익"][0]), "매출차감액": float(L["매출차감액"][1]),
         "광고판촉비": float(L["광고판촉비"][1] - L["광고판촉비"][0]), "지급수수료": float(L["지급수수료"][1] - L["지급수수료"][0]),

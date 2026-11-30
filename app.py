@@ -61,6 +61,7 @@ def cached_pipeline(key, _diag, _A, use_llm, max_rej, company, _brief=None, focu
                        brief=_brief, focus=list(focus) or None)
     out["log_lines"] = lines
     return out
+from promo_plan import efficiency, plan_table
 from report import build_html, pct, to_excel_bytes, won
 
 SAMPLE = Path(__file__).parent / "data" / "백화점_매출동향_2026-09.xlsx"
@@ -264,6 +265,11 @@ with mkt_box:
         banned = st.text_input("쓰지 말 말", "", placeholder="쉼표로 구분 — 문구에서 자동 삭제", help="고객용 알림 문구에서 자동 삭제")
         ad = st.number_input("확정 광고비(억원)", 0.0, 50.0, float(FIN["marketing_cost"]), 0.5,
                              help="담당자가 확정한 예산만 반영. 에이전트는 변경 불가")
+        has_prev = st.toggle("전년 동월 사은·에누리 실적 입력", value=False,
+                             help="입력하면 이번 승인안의 사은·에누리 비용(당사 부담 기준)을 전년 대비로 표시")
+        prev_promo = (st.number_input("전년 동월 사은·에누리 실적(억원)", 0.0, 500.0, 20.0, 0.5,
+                                      help="분석 대상 상품군의 전년 같은 달 사은·에누리 비용 합계(당사 부담 기준). 광고비·시설 투자비 제외")
+                      if has_prev else None)
         has_budget = st.toggle("판촉 예산 한도 적용", value=False,
                                help="사은·쿠폰 등 판촉 예산은 무한하지 않음. 켜면 판촉비가 한도 안인 안만 승인")
         pbudget = (st.number_input("판촉 예산 · 전체 합계(억원)", 1.0, 500.0, 30.0, 1.0,
@@ -274,7 +280,7 @@ brief = MarketingBrief(goal=goal, target_growth=tgrow, ages=ages, grades=grades,
                        start_month="" if start == months_opt[0] else start, season=season, weeks=weeks,
                        channels=channels or ["알림톡", "앱 푸시"], allowed_benefits=benefits or list(BENEFITS),
                        partner_share=pshare, brands=brands, must_words=must, banned_words=banned, ad_budget=ad,
-                       promo_budget=pbudget)
+                       promo_budget=pbudget, prev_promo=prev_promo)
 need_focus = pick_mode == "담당 상품군 지정" and not focus
 diag = run_diagnosis(data, focus=focus or None)
 A = Assumptions(**A_base, shares=dict(zip(diag.table["상품군"], diag.table["최근월비중"])))
@@ -509,6 +515,12 @@ with tabs[1]:
             st.markdown(f'<div class="muted" style="margin:-6px 0 14px">판촉 예산 배분 — 전체 {bp["전체"]:g}억 중 승인안 사용 '
                         f'<b>{bp["사용"]:.1f}억</b> · ' + " · ".join(f"{E(k)} {v:.1f}억" for k, v in bp["배정"].items()) + "</div>",
                         unsafe_allow_html=True)
+        pp = (out.get("brief") or {}).get("prev_promo")
+        if pp:
+            used_ = sum(r["rounds"][-1]["eval"]["summary"]["판촉비내역"]["매출차감액"] + r["rounds"][-1]["eval"]["summary"]["판촉비내역"]["공동판촉 분담액"]
+                        for r in out["results"] if r["passed"])
+            st.markdown(f'<div class="muted" style="margin:-6px 0 14px">승인안 사은·에누리 비용(당사 부담) <b>{used_:.1f}억</b> · 전년 동월 {pp:g}억 대비 '
+                        f'<b>{(used_ / pp - 1) * 100:+.1f}%</b> ({used_ - pp:+.1f}억)</div>', unsafe_allow_html=True)
         cols = st.columns(len(out["results"]))
         for col, res in zip(cols, out["results"]):
             x = res["rounds"][-1]
@@ -613,6 +625,10 @@ with tabs[2]:
                  + (f" · 전체 {out['budget_plan']['전체']:g}억" if out.get("budget_plan") else "")
                  if v["판촉예산"] is not None else "예산 한도 없음"))
             st.caption("판촉비 = " + " + ".join(f"{k} {val:.1f}억" for k, val in sp_.items() if k != "합계" and val))
+            ef_ = efficiency(v)
+            if ef_["매출효율"] is not None:
+                st.caption(f"판촉비 효율 — 판촉비 1억당 증분 매출 {ef_['매출효율']:.1f}억 · 2개월 증분 영업이익 {ef_['이익효율']:+.2f}억 "
+                           "(고효율 행사 선별 기준)")
             st.caption(" · ".join(f"{term(a)} {b:.1%}" for a, b in v["상한내역"].items()))
             st.markdown(f"##### 캠페인 전후 MD 손익 비교 (억원, 월) — {E(benefit_label(c.혜택유형, c.할인율_퍼센트))}, 예상 매출증가율 {c.예상매출증가율_퍼센트:g}%")
             pnl_view(ev, f"pnl{pick}{ri}")
@@ -673,6 +689,16 @@ with tabs[3]:
              "results": [{"상품군": r["target"]["대상상품군"], "선정방식": r["target"].get("선정방식"), "결론": r["conclusion"],
                           "이력": [x["campaign"].model_dump() | {"판정": x["eval"]["verdict"]} for x in r["rounds"]]}
                          for r in out["results"]]}, ensure_ascii=False, indent=2), "결과.json", "application/json", width="stretch")
+        pt_ = plan_table(out, A_run, months_opt[0])
+        if not pt_.empty:
+            with st.expander("사은 계획 회신 양식 — 주차별 (엑셀 '사은계획(회신양식)' 시트와 같음)"):
+                st.caption("부서별 사은 계획 회신 양식 형식으로 최종안을 주차별로 나눔. 금액 단위 백만원 · 이 프로그램의 가정값으로 계산한 추정치")
+                miss_ = sorted({m for x in pt_["작성 점검"] if x != "충족" for m in x.split(" · ")})
+                if miss_:
+                    st.warning("작성 점검 — " + ", ".join(miss_) + ". 필수 항목이 비면 검토 대상에서 제외될 수 있음 (마케팅 설정에서 보완)")
+                st.dataframe(pt_.style.format({"당사 분담율": "{:.0%}", "신장률": "{:+.1%}", **{k_: "{:,.1f}" for k_ in
+                             ["매출 추정", "사은 비용 추정(당사 부담)", "에누리 추정", "프로모션비용 계", "광고비·투자비", "평시 매출", "증감액"]}},
+                             na_rep=""), hide_index=True, width="stretch")
         with st.expander("보고서 미리 보기", expanded=True):
             st.iframe(html_doc, height=1500)   # 보고서 미리 보기 (보고서 HTML은 값마다 이스케이프됨)
 
