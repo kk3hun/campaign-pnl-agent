@@ -516,6 +516,13 @@ with tabs[1]:
             ben = benefit_label(c.혜택유형, c.할인율_퍼센트) + (f" · {period_label(c.기간_주)}" if period_label(c.기간_주 or 4) else "")
             tgap = (f" · 목표 대비 {ev['campaign']['growth'] * 100 - brief_run.target_growth:+.1f}%p"
                     if brief_run.target_growth else "")
+            if res.get("budget_hold"):      # 하루짜리 행사도 예산 초과 → 예산 안 최선 = 집행하지 않음 (반려된 안을 최종안처럼 보이지 않게)
+                col.markdown(f"""<div class="card"><div class="muted">{E(res['target']['대상상품군'])} · {mode_badge(res['target'])}</div>
+<h4 style="margin-top:4px">{E(res['target']['대상상품군'])} — 이번 예산으로는 집행하지 않음</h4>
+<div class="muted">판촉비 0 · 2개월 추가 손익 0 · {badge(final_verdict(res))}</div>
+<div class="muted" style="margin-top:6px;color:#f2c94c">{E(res["conclusion"])}</div>
+<div class="muted" style="margin-top:6px">검토한 안은 아래 '반려·수정 과정 보기'에 있음</div></div>""", unsafe_allow_html=True)
+                continue
             col.markdown(f"""<div class="card"><div class="muted">{E(res['target']['대상상품군'])} · {len(res['rounds'])}안째 · {mode_badge(res['target'])}</div>
 <h4 style="margin-top:4px">{E(c.캠페인명)}</h4>
 <div class="muted">{E(ben)} · 2개월 {won(ev['summary']['증분영업이익_2개월'])}{tgap} · {badge(final_verdict(res))}</div>
