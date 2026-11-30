@@ -10,7 +10,7 @@ from config import BENEFITS, FIN, MKT_DEFAULTS, MKT_GOAL_CAUSE
 FIELD_NAMES = {"goal": "캠페인 목표", "target_growth": "목표 매출 신장률(%)", "ages": "타깃 연령대", "grades": "타깃 고객 등급",
                "gender": "성별", "start_month": "캠페인 시작 월", "season": "연계 시즌·이슈", "weeks": "캠페인 기간(주)",
                "channels": "사용할 수 있는 채널", "allowed_benefits": "쓸 수 있는 혜택 유형", "partner_share": "협력사 협의 분담률",
-               "brands": "참여 브랜드·연계 MD", "must_words": "꼭 넣을 말", "banned_words": "쓰지 말 말", "ad_budget": "확정 광고비(억원)"}
+               "promo_budget": "캠페인당 판촉 예산(억원)", "brands": "참여 브랜드·연계 MD", "must_words": "꼭 넣을 말", "banned_words": "쓰지 말 말", "ad_budget": "확정 광고비(억원)"}
 
 
 def _words(s: str) -> list[str]:
@@ -30,6 +30,7 @@ class MarketingBrief:
     channels: list[str] = field(default_factory=lambda: list(MKT_DEFAULTS["channels"]))
     allowed_benefits: list[str] = field(default_factory=lambda: list(BENEFITS))
     partner_share: float | None = None  # 협력사와 협의된 분담률(있을 때만)
+    promo_budget: float | None = None   # 캠페인당 판촉 예산 한도(억원). 없으면 제한 없음
     brands: str = ""
     must_words: str = ""
     banned_words: str = ""
@@ -100,6 +101,8 @@ class MarketingBrief:
         if self.banned:
             p["쓰지 말 말"] = self.banned
         p["확정 광고비(억원)"] = self.ad_budget
+        if self.promo_budget is not None:
+            p["판촉 예산 한도(억원)"] = f"{self.promo_budget:g} (매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 투자비 합계가 이 안이어야 함)"
         return p
 
     def labels(self) -> list[str]:
@@ -107,7 +110,7 @@ class MarketingBrief:
         c, out = self.changed(), []
         names = {"goal": "목표", "target_growth": "목표 신장", "ages": "연령", "grades": "등급", "gender": "성별", "season": "시즌",
                  "weeks": "기간", "channels": "채널", "allowed_benefits": "혜택", "partner_share": "협력사 분담", "brands": "브랜드",
-                 "must_words": "꼭 넣을 말", "banned_words": "금지어", "ad_budget": "광고비"}
+                 "must_words": "꼭 넣을 말", "banned_words": "금지어", "ad_budget": "광고비", "promo_budget": "판촉 예산"}
         for k, v in c.items():
             if k == "target_growth":
                 v = f"{v:g}%"
@@ -115,7 +118,7 @@ class MarketingBrief:
                 v = f"{v}주"
             elif k == "partner_share":
                 v = f"{v:.0%}"
-            elif k == "ad_budget":
+            elif k in ("ad_budget", "promo_budget"):
                 v = f"{v:g}억"
             elif isinstance(v, list):
                 v = "·".join(v)

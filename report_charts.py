@@ -8,6 +8,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from wording import benefit_label  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 
 for _f in ("Malgun Gothic", "AppleGothic", "NanumGothic", "Noto Sans CJK KR"):
@@ -58,7 +59,7 @@ def rounds_chart(results, w=7.4, h=2.9):
         for xi, a, b in zip(x, g, gs):
             ax.text(xi - 0.19, a + 0.8, f"{a:.1f}", ha="center", fontsize=7.5)
             ax.text(xi + 0.19, b + 0.8, f"{b:.1f}", ha="center", fontsize=7.5)
-        ax.set_xticks(x, [f"{rr['round']}안 · {rr['campaign'].혜택유형} {rr['campaign'].할인율_퍼센트:g}%\n{rr['eval']['verdict']}"
+        ax.set_xticks(x, [f"{rr['round']}안 · {benefit_label(rr['campaign'].혜택유형, rr['campaign'].할인율_퍼센트)}\n{'승인' if rr['eval']['verdict'] == '통과' else rr['eval']['verdict']}"
                           for rr in rounds], fontsize=8)
         ax.set_title(r["target"]["대상상품군"])
     axes[0][0].set_ylabel("%")

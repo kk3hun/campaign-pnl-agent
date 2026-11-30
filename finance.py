@@ -50,6 +50,7 @@ class Assumptions:
     response: dict = field(default_factory=lambda: {k: v["반응계수"] for k, v in BENEFITS.items()})
     factors: dict = field(default_factory=lambda: {k: v["계수"] for k, v in BENEFITS.items()})       # 사용률·원가율(실적 보정 가능)
     exp_caps: dict = field(default_factory=lambda: {k: v.get("기대증가율상한") for k, v in BENEFITS.items()})
+    promo_budget: float | None = None      # 캠페인당 판촉 예산 한도(억원). None이면 제한 없음
 
     @property
     def fee_rate(self):
@@ -139,6 +140,22 @@ def pnl_lines(B, g, m, d, c, A: Assumptions, benefit: str, fm=1.0):
     return {"총매출": (B, gross1), "순매출": (ns0, ns1), "상품이익": (prod0, prod1), "매출차감액": (0.0, ded1),
             "매출이익": (sp0, sp1), "판매관리비": (sga0, sga1), "광고판촉비": (adv0, adv1), "지급수수료": (fee0, fee1),
             "감가상각비": (0.0, dep1), "영업이익": (sp0 - sga0, sp1 - sga1)}
+
+
+def promo_spend(B, g, m, d, c, A: Assumptions, benefit: str) -> dict:
+    """백화점이 실제로 쓰는 판촉비(억원, 캠페인 1회) — 예산 한도와 비교.
+    매출차감액(혜택 중 백화점 부담) + 공동판촉 할인 분담액(M/G 하락분) + 캠페인 광고비 + 체험행사 투자비(총액)."""
+    L = pnl_lines(B, g, m, d, c, A, benefit)
+    ded = float(L["매출차감액"][1])
+    share = float(L["순매출"][1] * (m - applied_mg(m, d, A.dept_share))) if BENEFITS[benefit]["처리"] == "M/G조정" else 0.0
+    inv = A.invest + BENEFITS[benefit].get("투자비", 0.0)
+    out = {"매출차감액": ded, "공동판촉 분담액": share, "캠페인 광고비": float(c), "투자비(총액)": float(inv)}
+    out["합계"] = sum(out.values())
+    return out
+
+
+def within_budget(spend: float, A: Assumptions) -> bool:
+    return A.promo_budget is None or spend <= A.promo_budget + 1e-9
 
 
 def carry_over(L, m, other_m, A: Assumptions):
@@ -254,6 +271,7 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
     net2 = net - pf - can
     caps = growth_caps(bt, d, rel_volatility, A)
     sim = simulate(camp, A, rel_volatility, runs=simulate_runs)
+    spend = promo_spend(B, g, m, d, c, A, bt)
 
     summary = {
         "기준매출": B, "증분영업이익": net, "앞당김": pf, "잠식": can, "증분영업이익_2개월": net2,
@@ -266,10 +284,14 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
         "손익분기증가율": op_breakeven(B, m, d, c, A, bt, om), "필요MG": op_required_mg(B, g, d, c, A, bt, om),
         "증가율상한": min(caps.values()), "상한내역": caps, "처리": camp.treatment, "광고비": c,
         "흑자확률": sim["흑자확률"], "결론": _conclusion(L, pf, can),
+        "판촉비": spend["합계"], "판촉비내역": spend, "판촉예산": A.promo_budget,
     }
     checks = [{"기준": "2개월 증분 영업이익 ≥ 0", "실제값": f"{net2:+.1f}억", "통과": net2 >= 0}]
     for name, cap in caps.items():
         checks.append({"기준": f"예상 증가율 ≤ {name}", "실제값": f"{g:.1%} / 상한 {cap:.1%}", "통과": g <= cap + 1e-9})
+    if A.promo_budget is not None:
+        checks.append({"기준": "판촉비 ≤ 판촉 예산", "실제값": f"{spend['합계']:.1f}억 / 예산 {A.promo_budget:.1f}억",
+                       "통과": within_budget(spend["합계"], A)})
     verdict = "통과" if all(x["통과"] for x in checks) else "반려"
     fixes = recommend_fixes(camp, A, rel_volatility, allowed) if verdict == "반려" else []
     return {"campaign": asdict(camp) | {"마진율": m, "적용MG": amg, "처리": camp.treatment, "광고비": c},
@@ -337,7 +359,7 @@ def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None, a
             if g <= 0:
                 continue
             p = float(op_delta2(B, g, m, d, c, A, bt, om))
-            if p >= 0:
+            if p >= 0 and within_budget(promo_spend(B, g, m, d, c, A, bt)["합계"], A):
                 out.append({"혜택유형": bt, "할인율": float(d), "증가율": g, "영업이익_2개월": p})
         return out
     tiers = [[camp.benefit_type] if camp.benefit_type in ok else [],
@@ -363,8 +385,14 @@ def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, al
                              f"(혜택률 {outside['할인율']:.1%}, 증가율 {outside['증가율']:.1%}에서 2개월 {outside['영업이익_2개월']:+.1f}억)"}]
     if alt is None:
         return [{"칸": "캠페인 유형", "현재값": camp.benefit_type, "권장값": "캠페인 보류",
-                 "이유": "할인형·체험형 어느 대안도 허용 증가율 안에서 2개월 영업이익이 남지 않음"}]
+                 "이유": "할인형·체험형 어느 대안도 허용 증가율" + (" · 판촉 예산" if A.promo_budget is not None else "") +
+                         " 안에서 2개월 영업이익이 남지 않음"}]
+    B_, m_ = A.base_for(camp.category), A.margins.get(camp.category, 0.2)
+    sp_now = promo_spend(B_, camp.growth, m_, 0.0 if camp.treatment == "투자형" else camp.discount,
+                         max(camp.marketing_cost, A.marketing_cost), A, camp.benefit_type)["합계"]
     why = (f"예상 증가율이 상한({', '.join(over)})을 넘음. " if over else "2개월 영업이익이 감소. ")
+    if not within_budget(sp_now, A):
+        why = f"판촉비 {sp_now:.1f}억이 예산 {A.promo_budget:.1f}억 초과. " + why
     why += f"허용 상한의 90% 증가율에서 2개월 영업이익 {alt['영업이익_2개월']:+.1f}억이 되는 안"
     fixes = []
     if alt["혜택유형"] != camp.benefit_type:

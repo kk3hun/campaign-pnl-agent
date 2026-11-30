@@ -44,7 +44,8 @@ GLOSSARY = {
     "부진폭(%p)": "전체 최근 3개월 평균 − 상품군 최근 3개월 평균",
     "부진 지수(z)": "부진폭 ÷ 상대변동성. 1 이상이면 부진",
     "반응계수": "혜택률 1%p당 매출증가율(%p). 과거 캠페인 실적으로 보정",
-    "혜택률": "명목 할인율·혜택 비율(%)",
+    "혜택률": "명목 할인율·혜택 비율(%). 체험행사는 할인이 없어 혜택률 대신 투자비로 표시",
+    "판촉비": "매출차감액 + 공동판촉 분담액 + 캠페인 광고비 + 체험행사 투자비(총액). 판촉 예산 한도와 비교",
     "객단가": "구매금액 ÷ 구매고객수 (매입PC 기준)",
     "구매고객수": "해당 기간 구매한 고객 수 (매입PC 기준)",
     "구매건수 · 구매단가": "보도자료 백화점 전체 지표(원문 용어)",
@@ -72,6 +73,15 @@ def term_df(df):
         if not pd.api.types.is_numeric_dtype(d[c]):
             d[c] = d[c].map(term)
     return d
+
+
+def benefit_label(bt: str, rate_pct: float) -> str:
+    """혜택 표시: 체험행사는 할인율이 없으므로 '0%' 대신 투자비로 표시."""
+    from config import BENEFITS
+    sp = BENEFITS.get(bt, {})
+    if sp.get("처리") == "투자형":
+        return f"{bt}(할인 없음 · 투자비 {sp.get('투자비', 0):g}억)"
+    return f"{bt} {rate_pct:g}%"
 
 
 def glossary_df() -> pd.DataFrame:

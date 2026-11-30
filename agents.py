@@ -27,6 +27,7 @@ from typing import Callable, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from brief import MarketingBrief
+from wording import benefit_label
 from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
 from diagnosis import Diagnosis
 from finance import Assumptions, CampaignInput, evaluate, growth_caps, summarize_for_llm
@@ -188,6 +189,7 @@ SYS_MKT = """너는 {company} 마케터다. 멤버십 포인트는 {point}. 진�
 - 페르소나 항목: 이름, 나이, 직업, 쇼핑 습관, 이 상품군을 안 사는 이유, 반응할 혜택. 고객 데이터가 없으므로 상품군 특성 기반 '가설'이다.
 - 캠페인 방향: 원인이 구매건수면 '더 오게 만드는'(방문 유도), 구매단가면 '더 사게 만드는'(객단가 상승) 캠페인.
 - 혜택: 공동판촉할인(가격할인, 할인 차액 협력사와 50:50 → 적용 M/G 하락)·에누리쿠폰·카드청구할인·사은행사·포인트(매출차감)·체험행사(비할인형, 할인율 0).
+- 판촉 예산 한도가 있으면 판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 투자비)가 예산 안인 안만 제출한다. simulate_campaign 결과의 '판촉비'를 확인한다.
 - 할인율 3~10%. 예상 증가율은 세 상한(일괄 20%, 상품군 변동성×2, 혜택 반응계수×혜택률) 이하여야 하며 simulate_campaign 결과의 '증가율상한'을 참고한다.
 - 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
 - 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중한 톤.
@@ -424,6 +426,8 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
         A = replace(A, marketing_cost=brief.ad_budget)
     if brief.partner_share is not None:                      # 협력사와 협의된 분담률이 있으면 이 캠페인에만
         A = replace(A, dept_share=brief.partner_share)
+    if brief.promo_budget is not None:                       # 캠페인당 판촉 예산 한도
+        A = replace(A, promo_budget=brief.promo_budget)
     key = _get_api_key()
     use_llm = (bool(key) if use_llm is None else (use_llm and bool(key))) or client is not None
     llm = LLM(key, client=client, backoff=0.0 if client is not None else 1.0) if use_llm else None
@@ -465,7 +469,8 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             s = ev["summary"]
             return {"판정": ev["verdict"], "2개월증분영업이익_억": round(s["증분영업이익_2개월"], 2),
                     "증가율상한_퍼센트": round(s["증가율상한"] * 100, 2), "손익분기매출증가율_퍼센트": round(s["손익분기증가율"] * 100, 2)
-                    if s["손익분기증가율"] != float("inf") else None, "흑자확률": round(s["흑자확률"], 2)}
+                    if s["손익분기증가율"] != float("inf") else None, "흑자확률": round(s["흑자확률"], 2),
+                    "판촉비_억": round(s["판촉비"], 1), "판촉예산_억": s["판촉예산"]}
 
         for rnd in range(max_rej + 1):
             # ② 마케터
@@ -503,7 +508,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                                           CFOOutput),
                           lambda: offline_cfo(ev))
             rounds.append({"round": rnd + 1, "campaign": camp, "eval": ev, "cfo": cfo})
-            log(f"  {t['대상상품군']} {rnd + 1}안: {camp.혜택유형} {camp.할인율_퍼센트:g}% / 증가율 {camp.예상매출증가율_퍼센트:g}% → {'승인' if ev['verdict'] == '통과' else ev['verdict']}")
+            log(f"  {t['대상상품군']} {rnd + 1}안: {benefit_label(camp.혜택유형, camp.할인율_퍼센트)} / 증가율 {camp.예상매출증가율_퍼센트:g}% → {'승인' if ev['verdict'] == '통과' else ev['verdict']}")
             if ev["verdict"] != "반려":
                 break
             prev, fixes = camp, ev["fixes"]
@@ -516,6 +521,8 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             concl = f"{'승인' if final['eval']['verdict'] == '통과' else final['eval']['verdict']} ({len(rounds)}안)"
         elif out_fix:
             concl = f"조건부 승인(담당자 확인 필요) — 허용 혜택 범위 내 승인안 없음. {out_fix['권장값']} 허용 시 승인 가능"
+        elif brief.promo_budget is not None and any("판촉 예산" in f.get("이유", "") for f in final["eval"]["fixes"]):
+            concl = f"판촉 예산 {brief.promo_budget:g}억 안에서 승인 가능한 안 없음 → 캠페인 보류"
         else:
             concl = "할인형·체험형 모두 손익 미달 → 캠페인 보류"
         results.append({"target": t, "rounds": rounds, "passed": passed, "needs_review": bool(out_fix and not passed),

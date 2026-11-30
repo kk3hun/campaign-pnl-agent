@@ -14,7 +14,7 @@ import report_charts as rc
 import calibration
 from diagnosis import fmt_growth, pc_status, purchase_status, trend_change
 from config import DEFAULT_COMPANY
-from wording import LABELS, glossary_df, term
+from wording import LABELS, benefit_label, glossary_df, term
 from finance import Assumptions, assumption_register
 
 E = html.escape
@@ -156,7 +156,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
 
     # 요약
     items = "".join(
-        f"<li><b>{E(r['target']['대상상품군'])}</b> — {E(f['campaign'].혜택유형)} {f['campaign'].할인율_퍼센트:g}%, 예상 +{f['campaign'].예상매출증가율_퍼센트:g}% · "
+        f"<li><b>{E(r['target']['대상상품군'])}</b> — {E(benefit_label(f['campaign'].혜택유형, f['campaign'].할인율_퍼센트))}, 예상 +{f['campaign'].예상매출증가율_퍼센트:g}% · "
         f"2개월 증분 영업이익 {won(f['eval']['summary']['증분영업이익_2개월'])}(흑자 확률 {f['eval']['summary']['흑자확률']:.0%}) · "
         f"<span class='b {'cond' if r.get('needs_review') else BADGE[f['eval']['verdict']]}'>{E(r['conclusion'])}</span></li>" for r, f in zip(results, finals))
     P.append(f"""<section class="summary"><b>요약</b><ul>{items}</ul>
@@ -168,7 +168,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
 
     # 1. 행사 개요
     ov = pd.DataFrame([{"대상 상품군": f["campaign"].대상상품군, "캠페인": f["campaign"].캠페인명, "타깃": f["campaign"].stp.타깃,
-                        "혜택": f"{f['campaign'].혜택유형} {f['campaign'].할인율_퍼센트:g}%", "기간·채널": f"{f['campaign'].기간} · {f['campaign'].채널}",
+                        "혜택": benefit_label(f['campaign'].혜택유형, f['campaign'].할인율_퍼센트), "기간·채널": f"{f['campaign'].기간} · {f['campaign'].채널}",
                         "판정": f["eval"]["verdict"]} for f in finals])
     P.append("<h2>1. 행사 개요</h2>" + _tbl(ov, badge_cols=("판정",)))
 
@@ -200,7 +200,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
             ev, c, v = x["eval"], x["campaign"], x["eval"]["summary"]
             ok = v["증분영업이익_2개월"] >= 0
             chk = pd.DataFrame([{"기준": c_["기준"], "실제값": c_["실제값"], "결과": "통과" if c_["통과"] else "미달"} for c_ in ev["checks"]])
-            P.append(f"""<div class="campaign"><h3>{E(c.대상상품군)} {x['round']}안 — {E(c.혜택유형)} {c.할인율_퍼센트:g}%, 예상 증가율 {c.예상매출증가율_퍼센트:g}%
+            P.append(f"""<div class="campaign"><h3>{E(c.대상상품군)} {x['round']}안 — {E(benefit_label(c.혜택유형, c.할인율_퍼센트))}, 예상 증가율 {c.예상매출증가율_퍼센트:g}%
 <span class="b {BADGE[ev['verdict']]}">{E(LABELS.get(ev['verdict'], ev['verdict']))}</span></h3>
 {_tbl(_pnl_df(ev), cls='t pnl')}
 <p class="note">2개월 보정: 캠페인 월 {v['증분영업이익']:+.1f}억 − 다음 달 앞당김 {v['앞당김']:.1f}억 − 타 상품군 잠식 {v['잠식']:.1f}억 = <b>{v['증분영업이익_2개월']:+.1f}억</b>
@@ -212,7 +212,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
 <p><b>CFO 의견</b> {E(x['cfo'].판정사유)}<br><b>{'수정 요청' if ev['verdict'] == '반려' else '실행 조건'}</b> {E(x['cfo'].마케터에게)}</p></div>""")
 
     # 4. 인사이트·향후 방향
-    hist = pd.DataFrame([{"상품군": x["campaign"].대상상품군, "안": x["round"], "혜택": f"{x['campaign'].혜택유형} {x['campaign'].할인율_퍼센트:g}%",
+    hist = pd.DataFrame([{"상품군": x["campaign"].대상상품군, "안": x["round"], "혜택": benefit_label(x['campaign'].혜택유형, x['campaign'].할인율_퍼센트),
                           "예상 매출증가율": f"{x['campaign'].예상매출증가율_퍼센트:g}%", "손익분기 매출증가율": pct(x["eval"]["summary"]["손익분기증가율"]),
                           "2개월 영업이익": won(x["eval"]["summary"]["증분영업이익_2개월"]), "흑자 확률": f"{x['eval']['summary']['흑자확률']:.0%}",
                           "판정": x["eval"]["verdict"],

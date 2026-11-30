@@ -330,6 +330,49 @@ def test_ad_budget_fixed_by_brief():
             assert x["campaign"].마케팅비용_억원 == 5.0 and x["eval"]["summary"]["광고비"] == 5.0
 
 
+# ── 판촉 예산 · 체험행사 표시 ──
+def test_promo_budget_limits_approval():
+    out, A, _ = _run(promo_budget=40.0)
+    res = {r["target"]["대상상품군"]: r for r in out["results"]}
+    # 가정용품: 할인형은 손익 미달, 체험행사는 투자비 60억이 예산 초과 → 보류(예산 사유)
+    assert not res["가정용품"]["passed"] and "판촉 예산" in res["가정용품"]["conclusion"]
+    # 잡화: 사은행사 3% 판촉비 27.8억 ≤ 40억 → 승인, 승인 조건에 예산 항목 포함
+    fin = res["잡화"]["rounds"][-1]["eval"]
+    assert fin["verdict"] == "통과" and fin["summary"]["판촉비"] <= 40.0
+    assert any(c["기준"] == "판촉비 ≤ 판촉 예산" and c["통과"] for c in fin["checks"])
+    for r in out["results"]:
+        for x in r["rounds"]:
+            for f in x["eval"]["fixes"]:
+                if f["칸"] in ("혜택 유형", "할인율·혜택 비율"):
+                    assert "캠페인 보류" != f["권장값"]
+
+
+def test_promo_spend_components_match_pnl():
+    from finance import pnl_lines, promo_spend
+    _, _, A, _ = setup()
+    B, m = A.base_for("잡화"), A.margins["잡화"]
+    sp = promo_spend(B, 0.0648, m, 0.03, A.marketing_cost, A, "사은행사")
+    L = pnl_lines(B, 0.0648, m, 0.03, A.marketing_cost, A, "사은행사")
+    assert approx(sp["매출차감액"], L["매출차감액"][1], 1e-9) and sp["공동판촉 분담액"] == 0.0
+    sp2 = promo_spend(B, 0.0, m, 0.0, A.marketing_cost, A, "체험행사")
+    assert sp2["투자비(총액)"] == 60.0 and approx(sp2["합계"], 60.0 + A.marketing_cost, 1e-9)
+    sp3 = promo_spend(B, 0.15, m, 0.10, A.marketing_cost, A, "공동판촉할인")
+    assert sp3["공동판촉 분담액"] > 0 and sp3["매출차감액"] == 0.0
+
+
+def test_no_budget_means_no_budget_check():
+    out, _, _ = _run()
+    for r in out["results"]:
+        for x in r["rounds"]:
+            assert all("판촉 예산" not in c["기준"] for c in x["eval"]["checks"])
+
+
+def test_experience_label_has_no_zero_percent():
+    from wording import benefit_label
+    assert "0%" not in benefit_label("체험행사", 0.0) and "투자비 60억" in benefit_label("체험행사", 0.0)
+    assert benefit_label("사은행사", 3.0) == "사은행사 3%"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
