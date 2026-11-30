@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
+from dataclasses import asdict, replace
 from typing import Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from brief import MarketingBrief
 from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
 from diagnosis import Diagnosis
 from finance import Assumptions, CampaignInput, evaluate, growth_caps, summarize_for_llm
@@ -73,6 +76,7 @@ class Campaign(BaseModel):
     채널: str
     문구: str = Field(description="알림톡·앱 푸시 문구, 90자 이내, 백화점다운 톤")
     수정내역: str = Field(default="", description="재제안이면 CFO 피드백을 어떻게 반영했는지")
+    진단과의차이: str = Field(default="", description="담당자 목표가 진단 원인과 다를 때 한 문장. 같으면 빈칸")
 
 
 class CFOOutput(BaseModel):
@@ -128,13 +132,14 @@ class LLM:
             raise RuntimeError(f"구조화 출력 실패 (stop_reason={resp.stop_reason})")
         return resp.parsed_output
 
-    def propose_with_tools(self, system: str, user: str, simulate: Callable[[dict], dict], max_turns: int = 6) -> Campaign:
+    def propose_with_tools(self, system: str, user: str, simulate: Callable[[dict], dict], max_turns: int = 6,
+                           allowed: list[str] | None = None) -> Campaign:
         """⑧ 마케터가 손익 엔진을 도구로 직접 써 보고 가장 나은 안을 제출."""
         tools = [
             {"name": "simulate_campaign",
-             "description": "캠페인 조건으로 손익 엔진을 돌려 판정·2개월 증분 영업이익·증가율 상한·본전 증가율을 받는다. 제출 전에 여러 안을 비교할 때 쓴다.",
+             "description": "캠페인 조건으로 손익 엔진을 돌려 판정·2개월 증분 영업이익·증가율 상한·손익분기 매출증가율을 받는다. 제출 전에 여러 안을 비교할 때 쓴다.",
              "input_schema": {"type": "object", "properties": {
-                 "혜택유형": {"type": "string", "enum": list(BENEFITS)},
+                 "혜택유형": {"type": "string", "enum": list(allowed or BENEFITS)},
                  "할인율_퍼센트": {"type": "number"}, "예상매출증가율_퍼센트": {"type": "number"}},
                  "required": ["혜택유형", "할인율_퍼센트", "예상매출증가율_퍼센트"]}},
             {"name": "submit_campaign", "description": "최종 캠페인안을 제출한다. 반드시 마지막에 한 번 호출.",
@@ -174,7 +179,8 @@ SYS_DIAG = """너는 {company} 재무팀의 매출 진단 담당이다.
 - 숫자는 입력에 있는 값만 인용하고 새 숫자를 만들지 않는다.
 - 부진은 '전체 대비 격차 ÷ 상대변동성(z) ≥ 1'로 판정됐다. z와 우선순위 점수를 근거로 쓴다.
 - 원인근거가 매입PC 구매 현황이면 그 수치로 원인을 단정하고, 백화점 전체 기준이면 '원인 가설'로 표현한다.
-- 한국어 개조식(~함)으로 짧게."""
+- 한국어 개조식(~함)으로 짧게.
+- 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
 SYS_MKT = """너는 {company} 마케터다. 멤버십 포인트는 {point}. 진단 결과를 받아 STP·가설 페르소나·캠페인안·알림 문구를 만든다.
 규칙:
@@ -186,19 +192,53 @@ SYS_MKT = """너는 {company} 마케터다. 멤버십 포인트는 {point}. 진�
 - 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
 - 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중한 톤.
 - 제출 전에 simulate_campaign으로 2~3개 안을 비교하고, 2개월 증분 영업이익이 가장 크면서 통과하는 안을 submit_campaign으로 제출한다.
-- CFO 피드백이 있으면 '고칠 칸'을 반영하고 수정내역에 적는다."""
+- CFO 피드백이 있으면 '고칠 칸'을 반영하고 수정내역에 적는다.
+- '마케팅 설정(담당자 입력, 반드시 지킴)'이 있으면 목표·타깃·채널·혜택 범위·시즌을 벗어나지 않는다. 채널과 혜택 유형은 허용 목록 안에서만 고른다.
+- 담당자 목표와 진단 원인이 다르면(예: 진단은 구매단가 문제, 목표는 신규 고객 유입) 담당자 목표를 따르고, 수정내역이 아닌 '진단과의차이'에 한 문장으로 적는다.
+- 캠페인과제가 '추가 신장'이면 '살리기', '회복' 같은 부진 회복 표현을 쓰지 않는다.
+- 꼭 넣을 말은 문구에 넣고, 쓰지 말 말은 쓰지 않는다.
+- 예상 증가율은 캠페인 기간과 상관없이 '캠페인이 있는 달 전체' 기준으로 낸다.
+- 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
 SYS_CFO = """너는 {company} 재무팀 CFO 검토 담당이다.
 손익 엔진이 MD 손익 기준으로 만든 '캠페인 전후 손익 비교표'와 2개월 보정(다음 달 앞당김·타 상품군 잠식), 흑자 확률을 읽고 판정 사유를 쓴다.
 - 판정(통과/반려)은 엔진이 이미 정했다(2개월 증분 영업이익 ≥ 0, 예상 증가율 ≤ 세 상한). 뒤집지 않는다.
 - 숫자는 입력값만 인용한다. 무엇 때문에 영업이익이 늘거나 줄었는지를 2~3문장으로.
-- 반려면 '고칠 칸, 현재값 → 권장값, 이유'를 마케터가 바로 고칠 수 있게 쓴다."""
+- 반려면 '고칠 칸, 현재값 → 권장값, 이유'를 마케터가 바로 고칠 수 있게 쓴다.
+- 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
 
 # ── 입력 규칙 (① 우회 차단) ─────────────────────────────────────
-def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions) -> tuple[Campaign, list[str]]:
+def _split_channels(s: str) -> list[str]:
+    return [x.strip() for x in re.split(r"[·,/|+]|\s및\s", str(s or "")) if x.strip()]
+
+
+def _tidy(text: str) -> str:
+    """단어를 지운 뒤 남는 빈칸·문장부호 앞 공백 정리."""
+    return re.sub(r"\s+([!.,?])", r"\1", re.sub(r"\s{2,}", " ", text)).strip()
+
+
+def copy_problems(text: str, brief: MarketingBrief | None) -> tuple[list[str], list[str]]:
+    """(문구에 들어간 금지어, 빠진 꼭 넣을 말)."""
+    if brief is None:
+        return [], []
+    return [w for w in brief.banned if w in text], [w for w in brief.must if w not in text]
+
+
+def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions,
+                  brief: MarketingBrief | None = None) -> tuple[Campaign, list[str]]:
     c = camp.model_copy(deep=True)
     notes = []
+    if brief is not None:
+        if c.혜택유형 not in brief.allowed_benefits:
+            notes.append(f"혜택 유형 {c.혜택유형} → 허용 범위 {brief.allowed_benefits[0]}")
+            c.혜택유형 = brief.allowed_benefits[0]
+        chs = _split_channels(c.채널)
+        keep = [x for x in chs if x in brief.channels]
+        if keep != chs or not keep:
+            keep = keep or brief.channels[:2]
+            notes.append(f"채널 {c.채널} → {'·'.join(keep)}(허용 목록만)")
+            c.채널 = "·".join(keep)
     fixed = A.marketing_cost
     if abs(c.마케팅비용_억원 - fixed) > 1e-9:
         notes.append(f"광고비 {c.마케팅비용_억원:g}억 → 기준 {fixed:g}억(고정)")
@@ -218,9 +258,16 @@ def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions) -> tupl
         c.예상매출증가율_퍼센트 = prev.예상매출증가율_퍼센트
     if c.예상매출증가율_퍼센트 < 0:
         c.예상매출증가율_퍼센트 = 0.0
+    banned, missing = copy_problems(c.문구, brief)
+    for w in banned:
+        c.문구 = _tidy(c.문구.replace(w, ""))
+    if banned:
+        notes.append(f"금지어 삭제: {', '.join(banned)}")
     if len(c.문구) > COPY_MAX:
         notes.append(f"문구 {len(c.문구)}자 → {COPY_MAX}자로 줄임")
         c.문구 = c.문구[:COPY_MAX - 1] + "…"
+    if missing:
+        notes.append(f"위반: 꼭 넣을 말 누락({', '.join(missing)})")
     if notes:
         c.수정내역 = "; ".join([x for x in [c.수정내역, "입력 규칙: " + ", ".join(notes)] if x])
     return c, notes
@@ -248,45 +295,78 @@ EXPERIENCE = {"가정용품": "리빙 쿠킹·인테리어 클래스", "잡화":
 def offline_diag(diag: Diagnosis) -> DiagOutput:
     out = []
     for t in diag.targets:
-        txt = (f"최근 3개월 평균 {t['최근3개월증감률_상품군']:+.1f}%로 백화점 전체({t['최근3개월증감률_전체']:+.1f}%)보다 "
-               f"{t['최근3개월증감률_전체'] - t['최근3개월증감률_상품군']:.1f}%p 낮고, 평소 오르내리는 폭의 {t.get('부진z', 0):.2f}배만큼 뒤처져 부진(추세 {t['추세']}). "
-               f"매출 비중 {t['매출비중']:.1f}%로 우선순위 점수 {t['우선순위점수']:.1f}. "
-               f"원인은 {t['원인가설']} 둔화({t.get('원인근거', '백화점 전체 기준')}).")
+        if t.get("상태", "부진") == "부진":
+            txt = (f"최근 3개월 평균 {t['최근3개월증감률_상품군']:+.1f}%로 백화점 전체({t['최근3개월증감률_전체']:+.1f}%)보다 "
+                   f"{t['최근3개월증감률_전체'] - t['최근3개월증감률_상품군']:.1f}%p 낮고, 부진 지수(z) {t.get('부진z', 0):.2f}로 부진(추세 {t['추세']}). "
+                   f"매출 비중 {t['매출비중']:.1f}%로 우선순위 점수 {t['우선순위점수']:.1f}. "
+                   f"원인은 {t['원인가설']} 둔화({t.get('원인근거', '백화점 전체 기준')}).")
+        else:
+            diff = t['최근3개월증감률_상품군'] - t['최근3개월증감률_전체']
+            txt = (f"최근 3개월 평균 {t['최근3개월증감률_상품군']:+.1f}%로 백화점 전체({t['최근3개월증감률_전체']:+.1f}%) 대비 {diff:+.1f}%p, "
+                   f"상태 {t['상태']}(추세 {t['추세']}) → 과제 '{t['캠페인과제']}'. 매출 비중 {t['매출비중']:.1f}%. "
+                   f"{'성장 여지' if t['캠페인과제'] == '추가 신장' else '부진 원인'}: {t.get('원인설명', t['원인가설'])}({t.get('원인근거', '백화점 전체 기준')}).")
         out.append(DiagComment(상품군=t["대상상품군"], 진단코멘트=txt))
-    causes = ", ".join(f"{t['대상상품군']} {t['원인가설']}" for t in diag.targets)
+    causes = ", ".join(f"{t['대상상품군']} {t.get('원인설명', t['원인가설'])}" for t in diag.targets)
     pc_based = any(str(t.get("원인근거", "")).startswith("매입PC") for t in diag.targets)
     summary = (f"최근 3개월({diag.window_months[0]}~{diag.window_months[-1]}) 백화점 전체 {diag.total_avg:+.1f}% "
                f"(구매건수 {diag.count_avg:+.1f}% · 구매단가 {diag.price_avg:+.1f}%). "
-               f"부진(평소보다 크게 뒤처진 곳) 원인{'(매입PC 구매 현황 기준)' if pc_based else '(백화점 전체 기준 가설)'}: {causes}. "
+               + (f"부진(z ≥ 1) 원인" if all(t.get("선정방식", "자동(부진)") == "자동(부진)" for t in diag.targets)
+                  else "담당자 지정 상품군") +
+               f"{'(매입PC 구매 현황 기준)' if pc_based else '(백화점 전체 기준 가설)'}: {causes}. "
                f"주의 상품군: {', '.join(diag.watch) or '없음'}.")
     return DiagOutput(전체요약=summary, 코멘트=out)
 
 
-def _copy(company, cat, cause, bt, d):
+def _copy(company, cat, cause, bt, d, brief: MarketingBrief | None = None):
     hook = "30만 원 이상 구매 시" if cause == "구매단가" else "주말 매장 방문 고객"
+    if brief is not None and brief.goal in ("신규 고객 유입", "휴면 고객 복귀"):
+        hook = "첫 구매 고객" if brief.goal == "신규 고객 유입" else "오랜만에 방문하신 고객"
     if bt == "체험행사":
-        return f"[{company}] {cat} {EXPERIENCE.get(cat, '체험 클래스')} 오픈! 이번 달 매장에서 직접 경험해 보세요."
-    if bt == "사은행사":
-        return f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. 이번 달 매장에서 만나보세요."
-    label = {"공동판촉할인": "할인", "에누리쿠폰": "할인 쿠폰", "카드청구할인": "카드 청구 할인", "포인트": "포인트 추가 적립"}[bt]
-    return f"[{company}] {cat} {hook} {d:g}% {label}! 이번 달 매장에서 만나보세요."
+        txt = f"[{company}] {cat} {EXPERIENCE.get(cat, '체험 클래스')} 오픈! 이번 달 매장에서 직접 경험해 보세요."
+    elif bt == "사은행사":
+        txt = f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. 이번 달 매장에서 만나보세요."
+    else:
+        label = {"공동판촉할인": "할인", "에누리쿠폰": "할인 쿠폰", "카드청구할인": "카드 청구 할인", "포인트": "포인트 추가 적립"}[bt]
+        txt = f"[{company}] {cat} {hook} {d:g}% {label}! 이번 달 매장에서 만나보세요."
+    if brief is not None:
+        for w in brief.must:
+            if w not in txt:
+                txt = txt.replace("이번 달 매장에서", f"{w} — 이번 달 매장에서", 1) if "이번 달 매장에서" in txt else f"{txt} {w}"
+        for w in brief.banned:
+            txt = txt.replace(w, "")
+        txt = _tidy(txt)
+    return txt
 
 
 def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dict] | None = None,
-                     company: str = DEFAULT_COMPANY) -> Campaign:
+                     company: str = DEFAULT_COMPANY, brief: MarketingBrief | None = None) -> Campaign:
+    b = brief or MarketingBrief()
     cat, cause = target["대상상품군"], target["원인가설"]
     persona = PERSONA_LIB.get(cat, DEFAULT_PERSONA)
-    direction = "객단가 상승(더 사게 만들기)" if cause == "구매단가" else "방문 유도(더 오게 만들기)"
-    if prev is None:   # 첫 제안: 도구 없이 흔히 내는 '10% 할인, 15% 증가' 안
+    aim = b.goal_cause or cause                     # 담당자 목표가 있으면 그 방향을 따름
+    direction = "객단가 상승(더 사게 만들기)" if aim == "구매단가" else "방문 유도(더 오게 만들기)"
+    if b.goal != "AI에게 맡김":
+        direction = f"{b.goal} — {direction}"
+    gap_note = (f"진단은 {cause} 문제지만 담당자 목표 '{b.goal}'에 맞춰 "
+                f"{'방문 유도' if aim == '구매건수' else '객단가 상승'}로 설계" if b.goal_cause and b.goal_cause != cause else "")
+    if prev is None:   # 첫 제안: 도구 없이 흔히 내는 '10% 할인, 15% 증가' 안 (허용 혜택 안에서)
+        bt = "공동판촉할인" if "공동판촉할인" in b.allowed_benefits else b.allowed_benefits[0]
+        d = 0.0 if BENEFITS[bt]["처리"] == "투자형" else 10.0
+        season = b.season if b.season not in ("없음", "직접 입력", "") else "가을"
+        name = (f"{cat} {EXPERIENCE.get(cat, '체험 클래스')}" if bt == "체험행사" else
+                f"{cat} {season} {('업그레이드 위크' if aim == '구매단가' else '주말 방문 페스타')}")
+        seg = "연령대(30~40대) × 고객 등급(우수/일반) × 방문 목적(자기소비/선물)"
+        tgt = f"{persona.나이 // 10 * 10}대 {persona.직업.split('(')[0]}, 일반 등급 고객"
+        if b.ages or b.grades or b.gender != "전체":
+            seg = f"연령대({'·'.join(b.ages) or '전체'}) × 고객 등급({'·'.join(b.grades) or '전체'}) × 성별({b.gender})"
+            tgt = f"{'·'.join(b.ages) or '전 연령'} {'' if b.gender == '전체' else b.gender + ' '}{'·'.join(b.grades) or '일반'} 등급 고객"
         return Campaign(
-            캠페인명=f"{cat} 가을 {('업그레이드 위크' if cause == '구매단가' else '주말 방문 페스타')}",
-            대상상품군=cat, 진단원인=cause, 캠페인방향=direction,
-            stp=STP(세분화="연령대(30~40대) × 고객 등급(우수/일반) × 방문 목적(자기소비/선물)",
-                    타깃=f"{persona.나이 // 10 * 10}대 {persona.직업.split('(')[0]}, 일반 등급 고객",
-                    포지셔닝="온라인보다 '직접 보고 더 좋은 것을 사는' 백화점 경험"),
-            가설페르소나=persona, 혜택유형="공동판촉할인", 할인율_퍼센트=10.0, 예상매출증가율_퍼센트=15.0,
-            마케팅비용_억원=FIN["marketing_cost"], 기간="1개월", 채널="알림톡·앱 푸시",
-            문구=_copy(company, cat, cause, "공동판촉할인", 10))
+            캠페인명=name, 대상상품군=cat, 진단원인=cause, 캠페인방향=direction,
+            stp=STP(세분화=seg, 타깃=tgt, 포지셔닝="온라인보다 '직접 보고 더 좋은 것을 사는' 백화점 경험" +
+                    (f" · {b.brands}" if b.brands else "")),
+            가설페르소나=persona, 혜택유형=bt, 할인율_퍼센트=d, 예상매출증가율_퍼센트=15.0,
+            마케팅비용_억원=b.ad_budget, 기간=("1개월" if b.weeks == 4 else f"{b.weeks}주"), 채널="·".join(b.channels[:2]),
+            문구=_copy(company, cat, aim, bt, d, brief), 진단과의차이=gap_note)
     new = prev.model_copy(deep=True)
     notes = []
     for f in fixes or []:
@@ -300,9 +380,10 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
             notes.append(f"혜택률 {new.할인율_퍼센트:g}% → {f['권장값'] * 100:g}%")
             new.할인율_퍼센트 = round(f["권장값"] * 100, 1)
         elif f["칸"] == "예상 매출 증가율":
-            notes.append(f"예상 증가율 {new.예상매출증가율_퍼센트:g}% → {f['권장값'] * 100:g}%")
-            new.예상매출증가율_퍼센트 = round(f["권장값"] * 100, 2)
-    new.문구 = _copy(company, cat, new.진단원인, new.혜택유형, new.할인율_퍼센트)
+            g = f["권장값"] / b.growth_factor          # 엔진은 월 기준 → 마케터 입력(행사 기간 기준)으로 되돌림
+            notes.append(f"예상 증가율 {new.예상매출증가율_퍼센트:g}% → {g * 100:g}%")
+            new.예상매출증가율_퍼센트 = round(g * 100, 2)
+    new.문구 = _copy(company, cat, b.goal_cause or new.진단원인, new.혜택유형, new.할인율_퍼센트, brief)
     new.수정내역 = "; ".join(notes)
     return new
 
@@ -311,12 +392,12 @@ def offline_cfo(ev: dict) -> CFOOutput:
     v, c = ev["summary"], ev["campaign"]
     mg = f", 적용 M/G {v['적용MG']:.1%}" if v["처리"] == "M/G조정" else ""
     base = (f"{c['category']} {c['benefit_type']} {c['discount']:.1%}{mg}, 예상 증가율 {c['growth']:.1%}(상한 {v['증가율상한']:.1%}) 기준 "
-            f"{v['결론']} 영업이익이 늘 확률 {v['흑자확률']:.0%}.")
+            f"{v['결론']} 흑자 확률 {v['흑자확률']:.0%}.")
     if ev["verdict"] == "반려":
         failed = [x["기준"] for x in ev["checks"] if not x["통과"]]
         msg = "; ".join(f"{f['칸']}: {_fmt(f['현재값'])} → {_fmt(f['권장값'])} ({f['이유']})" for f in ev["fixes"])
         return CFOOutput(판정사유=base + f" 미달: {', '.join(failed)}.", 마케터에게=msg)
-    return CFOOutput(판정사유=base, 마케터에게="계획대로 진행. 종료 후 '실적입력' 시트에 실제 증가율·사용률을 넣어 예측과 비교·보정.")
+    return CFOOutput(판정사유=base, 마케터에게="계획대로 진행. 종료 후 '실적입력' 시트에 실제 매출증가율·사용률을 입력해 예측 대비 실적 비교·계수 보정.")
 
 
 def _fmt(v):
@@ -326,15 +407,23 @@ def _fmt(v):
 
 
 # ── 오케스트레이터 ─────────────────────────────────────────
-def to_input(c: Campaign) -> CampaignInput:
+def to_input(c: Campaign, weeks: int = 4) -> CampaignInput:
+    """마케터 입력 → 엔진 입력. 캠페인 기간이 4주 미만이면 증가율을 월 기준으로 환산(× 주수/4) — 여기서 한 번만."""
     return CampaignInput(name=c.캠페인명, category=c.대상상품군, benefit_type=c.혜택유형,
-                         discount=c.할인율_퍼센트 / 100, growth=c.예상매출증가율_퍼센트 / 100,
+                         discount=c.할인율_퍼센트 / 100, growth=c.예상매출증가율_퍼센트 / 100 * min(weeks, 4) / 4,
                          marketing_cost=c.마케팅비용_억원)
 
 
 def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, max_rejections: int | None = None,
-                 log=print, company: str = DEFAULT_COMPANY, client=None) -> dict:
+                 log=print, company: str = DEFAULT_COMPANY, client=None,
+                 brief: MarketingBrief | None = None, focus: list[str] | None = None) -> dict:
     max_rej = FIN["max_rejections"] if max_rejections is None else max_rejections
+    brief = brief or MarketingBrief()
+    allowed = brief.allowed_benefits
+    if abs(brief.ad_budget - A.marketing_cost) > 1e-9:      # 사람이 정한 광고비만 반영(AI는 못 바꿈)
+        A = replace(A, marketing_cost=brief.ad_budget)
+    if brief.partner_share is not None:                      # 협력사와 협의된 분담률이 있으면 이 캠페인에만
+        A = replace(A, dept_share=brief.partner_share)
     key = _get_api_key()
     use_llm = (bool(key) if use_llm is None else (use_llm and bool(key))) or client is not None
     llm = LLM(key, client=client, backoff=0.0 if client is not None else 1.0) if use_llm else None
@@ -371,22 +460,24 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
 
         def simulate(inp: dict, _t=t, _vol=vol):
             ci = CampaignInput("시뮬레이션", _t["대상상품군"], inp["혜택유형"], float(inp["할인율_퍼센트"]) / 100,
-                               float(inp["예상매출증가율_퍼센트"]) / 100, A.marketing_cost)
-            ev = evaluate(ci, A, _vol, simulate_runs=300)
+                               float(inp["예상매출증가율_퍼센트"]) / 100 * brief.growth_factor, A.marketing_cost)
+            ev = evaluate(ci, A, _vol, simulate_runs=300, allowed=allowed)
             s = ev["summary"]
             return {"판정": ev["verdict"], "2개월증분영업이익_억": round(s["증분영업이익_2개월"], 2),
-                    "증가율상한_퍼센트": round(s["증가율상한"] * 100, 2), "본전증가율_퍼센트": round(s["손익분기증가율"] * 100, 2)
+                    "증가율상한_퍼센트": round(s["증가율상한"] * 100, 2), "손익분기매출증가율_퍼센트": round(s["손익분기증가율"] * 100, 2)
                     if s["손익분기증가율"] != float("inf") else None, "흑자확률": round(s["흑자확률"], 2)}
 
         for rnd in range(max_rej + 1):
             # ② 마케터
             prompt = "진단 결과(JSON):\n" + json.dumps(t, ensure_ascii=False, default=str)
+            prompt += ("\n\n마케팅 설정(담당자 입력, 반드시 지킴):\n" + json.dumps(brief.to_prompt(), ensure_ascii=False, default=str) +
+                       f"\n선정방식: {t.get('선정방식', '자동(부진)')} · 상태: {t.get('상태', '부진')} · 캠페인과제: {t.get('캠페인과제', '부진 회복')}")
             if prev is not None:
                 prompt += ("\n\n직전 캠페인안:\n" + prev.model_dump_json() + "\n\nCFO 반려 피드백(고칠 칸):\n" +
                            json.dumps(fixes, ensure_ascii=False, default=str) + "\n\n피드백을 반영해 다시 작성해.")
             camp = try_llm(f"② 마케터 {t['대상상품군']} {rnd + 1}안",
-                           lambda: llm.propose_with_tools(sys_mkt, prompt, simulate),
-                           lambda: offline_marketer(t, prev, fixes, company))
+                           lambda: llm.propose_with_tools(sys_mkt, prompt, simulate, allowed=allowed),
+                           lambda: offline_marketer(t, prev, fixes, company, brief))
             camp.대상상품군 = t["대상상품군"]
             if llm and len(camp.문구) > COPY_MAX:   # 문구 길이: 한 번 다시 쓰게 함
                 try:
@@ -395,24 +486,40 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                     camp.대상상품군 = t["대상상품군"]
                 except Exception:  # noqa: BLE001
                     pass
-            camp, _ = enforce_rules(camp, prev, A)
+            banned, missing = copy_problems(camp.문구, brief)
+            if llm and (banned or missing):    # 금지어·꼭 넣을 말: 한 번 다시 쓰게 함
+                try:
+                    camp = llm.ask("② 문구 재작성", sys_mkt, f"아래 캠페인 문구를 고쳐 같은 형식으로 다시 내. "
+                                   f"꼭 넣을 말: {brief.must} / 쓰지 말 말: {brief.banned} / {COPY_MAX}자 이내.\n"
+                                   + camp.model_dump_json(), Campaign)
+                    camp.대상상품군 = t["대상상품군"]
+                except Exception:  # noqa: BLE001
+                    pass
+            camp, _ = enforce_rules(camp, prev, A, brief)
             # ③ 엔진 계산(판정은 코드) → CFO 문장
-            ev = evaluate(to_input(camp), A, vol)
+            ev = evaluate(to_input(camp, brief.weeks), A, vol, allowed=allowed)
             cfo = try_llm(f"③ CFO {t['대상상품군']} {rnd + 1}안",
                           lambda: llm.ask("③ CFO", sys_cfo, "검증 결과(JSON):\n" + json.dumps(summarize_for_llm(ev), ensure_ascii=False, default=str),
                                           CFOOutput),
                           lambda: offline_cfo(ev))
             rounds.append({"round": rnd + 1, "campaign": camp, "eval": ev, "cfo": cfo})
-            log(f"  {t['대상상품군']} {rnd + 1}안: {camp.혜택유형} {camp.할인율_퍼센트:g}% / 증가율 {camp.예상매출증가율_퍼센트:g}% → {ev['verdict']}")
+            log(f"  {t['대상상품군']} {rnd + 1}안: {camp.혜택유형} {camp.할인율_퍼센트:g}% / 증가율 {camp.예상매출증가율_퍼센트:g}% → {'승인' if ev['verdict'] == '통과' else ev['verdict']}")
             if ev["verdict"] != "반려":
                 break
             prev, fixes = camp, ev["fixes"]
-            if fixes and fixes[0]["권장값"] == "캠페인 보류":
-                break
+            if fixes and (fixes[0]["권장값"] == "캠페인 보류" or "허용 범위 밖" in fixes[0]["칸"]):
+                break      # 보류이거나, 허용 범위 밖 대안만 있음 → 마케터가 자동 채택하지 않음
         final = rounds[-1]
         passed = final["eval"]["verdict"] != "반려"
-        results.append({"target": t, "rounds": rounds, "passed": passed,
-                        "conclusion": (f"{final['eval']['verdict']} ({len(rounds)}안)" if passed else
-                                       "할인형·체험형 모두 손익 미달 → 캠페인 보류")})
+        out_fix = next((f for f in final["eval"]["fixes"] if "허용 범위 밖" in f["칸"]), None)
+        if passed:
+            concl = f"{'승인' if final['eval']['verdict'] == '통과' else final['eval']['verdict']} ({len(rounds)}안)"
+        elif out_fix:
+            concl = f"조건부 승인(담당자 확인 필요) — 허용 혜택 범위 내 승인안 없음. {out_fix['권장값']} 허용 시 승인 가능"
+        else:
+            concl = "할인형·체험형 모두 손익 미달 → 캠페인 보류"
+        results.append({"target": t, "rounds": rounds, "passed": passed, "needs_review": bool(out_fix and not passed),
+                        "conclusion": concl})
     return {"mode": mode, "company": company, "diag_summary": d_out.전체요약, "results": results,
-            "llm_log": llm.calls if llm else [], "fallbacks": fallbacks}
+            "llm_log": llm.calls if llm else [], "fallbacks": fallbacks,
+            "brief": asdict(brief), "focus": list(focus or [])}

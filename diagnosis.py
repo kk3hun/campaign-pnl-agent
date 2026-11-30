@@ -1,7 +1,7 @@
 """① 매출 진단 (계산은 코드, 해석은 AI).
 
 기준 (부록 B 초안):
-- 부진: (전체 3개월 평균 − 상품군 3개월 평균) ÷ 상대변동성(σ) ≥ 1  — 평소 흔들리는 폭 이상 뒤처진 경우만
+- 부진: 부진 지수(z) = (전체 3개월 평균 − 상품군 3개월 평균) ÷ 상대변동성(σ) ≥ 1
 - 관찰: 평균보다 낮지만 평소 변동 범위 안
 - 주의: 부진은 아니지만 최근 3개월 증감률이 계속 낮아짐
 - 우선순위 점수 = (전체 평균 − 상품군 평균) × 최근월 매출 비중 → 상위 2개를 ②로
@@ -59,7 +59,62 @@ def _slope(series: pd.Series) -> float:
     return float(np.polyfit(x, y, 1)[0])
 
 
-def run_diagnosis(data: SalesData, window: int | None = None, top_n: int | None = None) -> Diagnosis:
+TASK = {"부진": "부진 회복", "주의": "하락 방어", "관찰": "추가 신장", "양호": "추가 신장"}
+
+
+def _status(z: float, declining: bool, gap: float, excluded: bool = False) -> str:
+    """부진 = 부진 지수(z) ≥ 1. 평균 미달이어도 z < 1이면 '관찰'."""
+    if excluded:
+        return "참고(제외)"
+    if z >= DIAG["z_slump"]:
+        return "부진"
+    if declining:
+        return "주의"
+    return "관찰" if gap > 0 else "양호"
+
+
+def _build_target(r, cat_pc: dict, cause: str, count_avg: float, price_avg: float, mode: str = "자동(부진)", status: str | None = None) -> dict:
+    """①→② 넘길 값. 자동 선정과 담당자 지정이 같이 씀."""
+    status = status or r["상태"]
+    task = TASK.get(status, "추가 신장")
+    pcg = cat_pc.get(r["상품군"])
+    if pcg:
+        t_cause = "구매건수" if pcg["고객수"] < pcg["객단가"] else "구매단가"
+        basis = f"매입PC 구매 현황 합산: 구매고객수 {pcg['고객수']:+.1f}%, 객단가 {pcg['객단가']:+.1f}%"
+    else:
+        t_cause, basis = cause, f"백화점 전체 구매건수 {count_avg:+.1f}% · 구매단가 {price_avg:+.1f}% (상품군별 자료 없음 → 가설)"
+    # 추가 신장 과제면 '부진 원인'이 아니라 '성장 여지'로 표현
+    if task == "추가 신장":
+        lever = "구매고객수 확대 여지" if t_cause == "구매건수" else "객단가 상승 여지"
+    else:
+        lever = f"{t_cause} 둔화"
+    return {
+        "대상상품군": r["상품군"],
+        "최근3개월증감률_상품군": r["최근3개월평균"],
+        "최근3개월증감률_전체": r["전체평균"],
+        "매출비중": r["최근월비중"],
+        "원인가설": t_cause,
+        "원인근거": basis,
+        "원인설명": lever,
+        "상품군성격": r["상품군성격"],
+        "추세": r["최근3개월"],
+        "상대변동성": r["상대변동성"],
+        "우선순위점수": r["우선순위점수"],
+        "부진z": r["부진z"],
+        "선정방식": mode,
+        "상태": status,
+        "캠페인과제": task,
+        "진단코멘트": "",  # 진단 에이전트가 채움
+    }
+
+
+def run_diagnosis(data: SalesData, window: int | None = None, top_n: int | None = None,
+                  focus: list[str] | None = None) -> Diagnosis:
+    """focus가 없으면 '부진' 상위 top_n개(자동), 있으면 담당자가 고른 상품군을 고른 순서대로(상태 무관)."""
+    if focus:
+        bad = [c for c in focus if c not in CATEGORIES]
+        if bad:
+            raise ValueError(f"알 수 없는 상품군: {', '.join(bad)} (가능: {', '.join(CATEGORIES)})")
     window = window or DIAG["window"]
     top_n = top_n or DIAG["top_n"]
     g = data.growth
@@ -84,17 +139,7 @@ def run_diagnosis(data: SalesData, window: int | None = None, top_n: int | None 
         excess = (s - g["전체"]).tail(12)
         sigma = float(excess.std(ddof=1))
         z = gap / sigma if sigma > 0 else 0.0
-        # 부진 = 전체보다 '평소 변동폭(σ) 이상' 뒤처짐 (z ≥ 1). 평균 미달이어도 변동 범위 안이면 '관찰'
-        if cat in EXCLUDE_FROM_DIAGNOSIS:
-            status = "참고(제외)"
-        elif z >= DIAG["z_slump"]:
-            status = "부진"
-        elif declining:
-            status = "주의"
-        elif gap > 0:
-            status = "관찰"
-        else:
-            status = "양호"
+        status = _status(z, declining, gap, cat in EXCLUDE_FROM_DIAGNOSIS)
         rows.append({
             "상품군": cat,
             "최근3개월평균": round(avg, 2),
@@ -132,38 +177,28 @@ def run_diagnosis(data: SalesData, window: int | None = None, top_n: int | None 
         table["원인(PC 데이터)"] = table["상품군"].map(
             lambda c: (f"{'구매건수' if cat_pc[c]['고객수'] < cat_pc[c]['객단가'] else '구매단가'} "
                        f"(고객수 {cat_pc[c]['고객수']:+.1f}%, 객단가 {cat_pc[c]['객단가']:+.1f}%)") if c in cat_pc else "")
-    targets = []
-    for _, r in table[table["상태"] == "부진"].head(top_n).iterrows():
-        pcg = cat_pc.get(r["상품군"])
-        if pcg:
-            t_cause = "구매건수" if pcg["고객수"] < pcg["객단가"] else "구매단가"
-            basis = f"매입PC 구매 현황 합산: 구매고객수 {pcg['고객수']:+.1f}%, 객단가 {pcg['객단가']:+.1f}%"
-        else:
-            t_cause, basis = cause, f"백화점 전체 구매건수 {count_avg:+.1f}% · 구매단가 {price_avg:+.1f}% (상품군별 자료 없음 → 가설)"
-        targets.append({
-            "대상상품군": r["상품군"],
-            "최근3개월증감률_상품군": r["최근3개월평균"],
-            "최근3개월증감률_전체": r["전체평균"],
-            "매출비중": r["최근월비중"],
-            "원인가설": t_cause,
-            "원인근거": basis,
-            "상품군성격": r["상품군성격"],
-            "추세": r["최근3개월"],
-            "상대변동성": r["상대변동성"],
-            "우선순위점수": r["우선순위점수"],
-            "부진z": r["부진z"],
-            "진단코멘트": "",  # 진단 에이전트가 채움
-        })
+    if focus:
+        tb = table.set_index("상품군")
+        targets = []
+        for cat in dict.fromkeys(focus):           # 고른 순서, 중복 제거
+            r = tb.loc[cat].copy()
+            r["상품군"] = cat
+            # 식품 제외 규칙은 자동 모드에만 — 지정 모드에선 실제 상태로 판정
+            st_ = _status(r["부진z"], bool(r["3개월연속하락"]), r["부진폭"], False)
+            targets.append(_build_target(r, cat_pc, cause, count_avg, price_avg, "담당자 지정", st_))
+    else:
+        targets = [_build_target(r, cat_pc, cause, count_avg, price_avg)
+                   for _, r in table[table["상태"] == "부진"].head(top_n).iterrows()]
     watch = list(table.loc[table["상태"] == "주의", "상품군"])
     return Diagnosis(table, total_avg, count_avg, price_avg, cause, decomposition, months, targets, watch, context)
 
 
 # ── 구매 현황 표 (매입부문별, 신장률 기준) ───────────────────────
 def fmt_growth(v, d=1) -> str:
-    """신장률 표기: 감소는 ▲ (예: -2.4 → ▲2.4%)."""
+    """신장률 표기: 부호 표시 (예: +1.3%, -2.4%)."""
     if v is None or (isinstance(v, float) and np.isnan(v)):
         return ""
-    return f"▲{abs(v):.{d}f}%" if round(v, d) < 0 else f"{abs(v) if round(v, d) == 0 else v:.{d}f}%"
+    return f"{0.0:.{d}f}%" if round(v, d) == 0 else f"{v:+.{d}f}%"
 
 
 def purchase_status(diag: Diagnosis, data: SalesData) -> pd.DataFrame:

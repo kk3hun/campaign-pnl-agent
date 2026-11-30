@@ -217,13 +217,13 @@ def _conclusion(L, pf, can):
     inc = lambda k: L[k][1] - L[k][0]  # noqa: E731
     sp, sga, op = inc("매출이익"), inc("판매관리비"), inc("영업이익")
     op2 = op - pf - can
-    tail = f" 다음 달 앞당김·잠식({-(pf + can):+.2f}억)까지 보면 2개월 영업이익 {op2:+.2f}억."
+    tail = f" 다음 달 앞당김·잠식({-(pf + can):+.1f}억)까지 보면 2개월 영업이익 {op2:+.1f}억."
     if op >= 0:
-        head = f"매출이익 증가({sp:+.2f}억)가 판매관리비 증가({sga:+.2f}억)보다 커 캠페인 월 영업이익은 ‘증가’({op:+.2f}억)."
+        head = f"매출이익 증가({sp:+.1f}억)가 판매관리비 증가({sga:+.1f}억)보다 커 캠페인 월 영업이익은 ‘증가’({op:+.1f}억)."
     elif sp < 0:
-        head = f"할인·혜택 부담으로 매출이익부터 줄고({sp:+.2f}억) 판매관리비도 늘어 캠페인 월 영업이익은 ‘감소’({op:+.2f}억)."
+        head = f"할인·혜택 부담으로 매출이익부터 줄고({sp:+.1f}억) 판매관리비도 늘어 캠페인 월 영업이익은 ‘감소’({op:+.1f}억)."
     else:
-        head = f"매출이익은 늘었으나({sp:+.2f}억) 판매관리비 증가폭({sga:+.2f}억)이 더 커 캠페인 월 영업이익은 ‘감소’({op:+.2f}억)."
+        head = f"매출이익은 늘었으나({sp:+.1f}억) 판매관리비 증가폭({sga:+.1f}억)이 더 커 캠페인 월 영업이익은 ‘감소’({op:+.1f}억)."
     return head + tail
 
 
@@ -238,7 +238,8 @@ def pnl_table(L: dict, comments: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None = None, simulate_runs: int | None = None) -> dict:
+def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None = None, simulate_runs: int | None = None,
+             allowed: list[str] | None = None) -> dict:
     cat, bt = camp.category, camp.benefit_type
     B = A.base_for(cat)
     c = max(camp.marketing_cost, A.marketing_cost)     # ① 광고비 하한: 0억으로 비용을 지울 수 없음
@@ -266,11 +267,11 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
         "증가율상한": min(caps.values()), "상한내역": caps, "처리": camp.treatment, "광고비": c,
         "흑자확률": sim["흑자확률"], "결론": _conclusion(L, pf, can),
     }
-    checks = [{"기준": "2개월 증분 영업이익 ≥ 0", "실제값": f"{net2:+.2f}억", "통과": net2 >= 0}]
+    checks = [{"기준": "2개월 증분 영업이익 ≥ 0", "실제값": f"{net2:+.1f}억", "통과": net2 >= 0}]
     for name, cap in caps.items():
         checks.append({"기준": f"예상 증가율 ≤ {name}", "실제값": f"{g:.1%} / 상한 {cap:.1%}", "통과": g <= cap + 1e-9})
     verdict = "통과" if all(x["통과"] for x in checks) else "반려"
-    fixes = recommend_fixes(camp, A, rel_volatility) if verdict == "반려" else []
+    fixes = recommend_fixes(camp, A, rel_volatility, allowed) if verdict == "반려" else []
     return {"campaign": asdict(camp) | {"마진율": m, "적용MG": amg, "처리": camp.treatment, "광고비": c},
             "verdict": verdict, "checks": checks, "fixes": fixes, "pnl": pnl_table(L, _comments(L, camp, m, amg)),
             "lines": L, "summary": summary, "sim": sim,
@@ -320,8 +321,10 @@ def tornado(camp: CampaignInput, A: Assumptions) -> pd.DataFrame:
 
 
 # ── 반려 시 권장안: 통과하는 대안 탐색 ─────────────────────────────
-def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None) -> dict | None:
-    """같은 혜택 유형 → 다른 할인형 혜택 → 체험행사(비할인형) 순으로, 허용 상한 × 90% 증가율에서 2개월 영업이익이 가장 큰 통과안."""
+def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None, allowed: list[str] | None = None) -> dict | None:
+    """같은 혜택 유형 → 다른 할인형 혜택 → 체험행사(비할인형) 순으로, 허용 상한 × 90% 증가율에서 2개월 영업이익이 가장 큰 통과안.
+    allowed가 있으면 그 혜택 유형 안에서만 찾음(담당자가 정한 범위)."""
+    ok = set(allowed) if allowed else set(BENEFITS)
     cat = camp.category
     B, m, om = A.base_for(cat), A.margins.get(cat, 0.2), A.other_margin(cat)
     c = max(camp.marketing_cost, A.marketing_cost)
@@ -337,9 +340,9 @@ def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None) -
             if p >= 0:
                 out.append({"혜택유형": bt, "할인율": float(d), "증가율": g, "영업이익_2개월": p})
         return out
-    tiers = [[camp.benefit_type],
-             [k for k, v in BENEFITS.items() if k != camp.benefit_type and v["처리"] != "투자형"],
-             [k for k, v in BENEFITS.items() if v["처리"] == "투자형" and k != camp.benefit_type]]
+    tiers = [[camp.benefit_type] if camp.benefit_type in ok else [],
+             [k for k, v in BENEFITS.items() if k != camp.benefit_type and v["처리"] != "투자형" and k in ok],
+             [k for k, v in BENEFITS.items() if v["처리"] == "투자형" and k != camp.benefit_type and k in ok]]
     for tier in tiers:
         found = [x for bt in tier for x in cands(bt)]
         if found:
@@ -347,19 +350,26 @@ def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None) -
     return None
 
 
-def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None) -> list[dict]:
+def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, allowed: list[str] | None = None) -> list[dict]:
     caps = growth_caps(camp.benefit_type, camp.discount, rel_volatility, A)
     over = [f"{k} {v:.1%}" for k, v in caps.items() if camp.growth > v + 1e-9]
-    alt = best_alternative(camp, A, rel_volatility)
+    alt = best_alternative(camp, A, rel_volatility, allowed)
+    if alt is None and allowed and set(allowed) != set(BENEFITS):
+        # 허용 범위 안에 통과안이 없으면, 범위 밖에 있는지 한 번 더 — 마케터는 자동 채택하지 않음(담당자 확인 필요)
+        outside = best_alternative(camp, A, rel_volatility, [k for k in BENEFITS if k not in allowed])
+        if outside is not None:
+            return [{"칸": "혜택 유형(허용 범위 밖)", "현재값": camp.benefit_type, "권장값": outside["혜택유형"],
+                     "이유": f"현재 허용한 혜택으로는 승인안 없음. {outside['혜택유형']} 허용 시 승인 가능 "
+                             f"(혜택률 {outside['할인율']:.1%}, 증가율 {outside['증가율']:.1%}에서 2개월 {outside['영업이익_2개월']:+.1f}억)"}]
     if alt is None:
         return [{"칸": "캠페인 유형", "현재값": camp.benefit_type, "권장값": "캠페인 보류",
                  "이유": "할인형·체험형 어느 대안도 허용 증가율 안에서 2개월 영업이익이 남지 않음"}]
     why = (f"예상 증가율이 상한({', '.join(over)})을 넘음. " if over else "2개월 영업이익이 감소. ")
-    why += f"허용 상한의 90% 증가율에서 2개월 영업이익 {alt['영업이익_2개월']:+.2f}억이 되는 안"
+    why += f"허용 상한의 90% 증가율에서 2개월 영업이익 {alt['영업이익_2개월']:+.1f}억이 되는 안"
     fixes = []
     if alt["혜택유형"] != camp.benefit_type:
         fixes.append({"칸": "혜택 유형", "현재값": camp.benefit_type, "권장값": alt["혜택유형"],
-                      "이유": f"{camp.benefit_type}(으)로는 정책 범위·증가율 상한 안에서 통과하는 안이 없음. "
+                      "이유": f"{camp.benefit_type}(으)로는 정책 범위·증가율 상한 안에서 승인 가능한 안이 없음. "
                               f"{alt['혜택유형']}({BENEFITS[alt['혜택유형']]['설명']})로 전환"})
     if abs(alt["할인율"] - camp.discount) > 1e-9:
         fixes.append({"칸": "할인율·혜택 비율", "현재값": camp.discount, "권장값": alt["할인율"], "이유": why})

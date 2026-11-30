@@ -213,6 +213,123 @@ def test_mock_llm_failure_falls_back():
     assert out["results"]
 
 
+# ── 마케팅 설정·담당 카테고리 지정 ──
+def _run(focus=None, client=None, **brief_kw):
+    from brief import MarketingBrief
+    d = load_excel(DATA)
+    dg = run_diagnosis(d, focus=focus)
+    A = Assumptions(shares=dict(zip(dg.table["상품군"], dg.table["최근월비중"])))
+    vol = dict(zip(dg.table["상품군"], dg.table["상대변동성"]))
+    out = run_pipeline(dg, A, use_llm=False if client is None else None, log=lambda *a: None, client=client,
+                       brief=MarketingBrief(**brief_kw), focus=focus)
+    return out, A, vol
+
+
+def _fingerprint(out):
+    return [(r["target"]["대상상품군"], r["conclusion"],
+             [(x["campaign"].model_dump_json(), x["eval"]["verdict"], round(x["eval"]["summary"]["증분영업이익_2개월"], 9))
+              for x in r["rounds"]]) for r in out["results"]]
+
+
+def test_default_brief_matches_previous_results():
+    _, dg, A, _ = setup()
+    old = run_pipeline(dg, A, use_llm=False, log=lambda *a: None)
+    new, _, _ = _run()
+    assert _fingerprint(old) == _fingerprint(new)
+    assert [t["대상상품군"] for t in dg.targets] == ["가정용품", "잡화"]
+    assert [r["rounds"][-1]["eval"]["verdict"] for r in new["results"]] == ["통과", "통과"]
+    assert all(t["선정방식"] == "자동(부진)" and t["캠페인과제"] == "부진 회복" for t in dg.targets)
+
+
+def test_focus_good_category_is_growth_task():
+    d = load_excel(DATA)
+    for cat in ("식품", "여성캐주얼"):
+        dg = run_diagnosis(d, focus=[cat])
+        assert len(dg.targets) == 1 and dg.targets[0]["대상상품군"] == cat
+        t = dg.targets[0]
+        assert t["선정방식"] == "담당자 지정" and t["캠페인과제"] == "추가 신장" and "여지" in t["원인설명"]
+
+
+def test_focus_unknown_category_raises():
+    d = load_excel(DATA)
+    try:
+        run_diagnosis(d, focus=["없는상품군"])
+    except ValueError:
+        return
+    raise AssertionError("ValueError가 나야 함")
+
+
+def test_allowed_benefits_limit_marketer_and_cfo():
+    out, _, _ = _run(allowed_benefits=["에누리쿠폰"])
+    for r in out["results"]:
+        for x in r["rounds"]:
+            assert x["campaign"].혜택유형 == "에누리쿠폰"
+            for f in x["eval"]["fixes"]:
+                if f["칸"] == "혜택 유형":
+                    assert f["권장값"] == "에누리쿠폰"
+                if f["권장값"] in ("공동판촉할인", "카드청구할인", "사은행사", "포인트", "체험행사"):
+                    assert "허용 범위 밖" in f["칸"]
+        if r["needs_review"]:
+            assert "담당자 확인 필요" in r["conclusion"]
+
+
+class ChannelFake(FakeClient):
+    """허용 목록 밖 채널(TV 광고·라디오)과 광고비 0억을 내는 가짜 Claude."""
+    def create(self, model, max_tokens, system, tools, messages, output_config):
+        r = super().create(model, max_tokens, system, tools, messages, output_config)
+        for b in r.content:
+            if b.name == "submit_campaign":
+                b.input = {**b.input, "채널": "TV 광고·라디오·알림톡", "마케팅비용_억원": 0.0}
+        return r
+
+
+def test_channels_outside_allowed_are_filtered():
+    out, _, _ = _run(client=ChannelFake(), channels=["알림톡", "앱 푸시"])
+    for r in out["results"]:
+        for x in r["rounds"]:
+            chs = x["campaign"].채널.split("·")
+            assert chs and all(c in ("알림톡", "앱 푸시") for c in chs), x["campaign"].채널
+
+
+def test_banned_words_removed_and_missing_must_recorded():
+    from agents import offline_marketer
+    from brief import MarketingBrief
+    _, _, A, _ = setup()
+    b = MarketingBrief(banned_words="할인", must_words="신상품 선공개")
+    camp = offline_marketer({"대상상품군": "잡화", "원인가설": "구매단가"}).model_copy(
+        update={"문구": "[롯데백화점] 잡화 10% 할인! 이번 달 매장에서 만나보세요."})
+    c, notes = enforce_rules(camp, None, A, b)
+    assert "할인" not in c.문구
+    assert any("금지어" in n for n in notes) and any("꼭 넣을 말 누락" in n for n in notes)
+
+
+def test_partner_share_overrides_dept_share():
+    from dataclasses import replace
+    from agents import to_input
+    out, A, vol = _run(partner_share=0.3)
+    x = out["results"][0]["rounds"][0]
+    assert x["campaign"].혜택유형 == "공동판촉할인"
+    ref = evaluate(to_input(x["campaign"]), replace(A, dept_share=0.3), vol[x["campaign"].대상상품군])
+    assert approx(x["eval"]["summary"]["증분영업이익_2개월"], ref["summary"]["증분영업이익_2개월"], 1e-9)
+    base = evaluate(to_input(x["campaign"]), A, vol[x["campaign"].대상상품군])
+    assert not approx(base["summary"]["증분영업이익_2개월"], ref["summary"]["증분영업이익_2개월"], 1e-6)
+
+
+def test_short_campaign_growth_converted_to_month():
+    from agents import to_input
+    camp = offline_marketer({"대상상품군": "잡화", "원인가설": "구매단가"}).model_copy(update={"예상매출증가율_퍼센트": 10.0})
+    assert approx(to_input(camp, weeks=2).growth, 0.05, 1e-12)
+    out, _, _ = _run(weeks=2)
+    assert approx(out["results"][0]["rounds"][0]["eval"]["campaign"]["growth"], 0.075, 1e-12)   # 마케터 15% → 월 7.5%
+
+
+def test_ad_budget_fixed_by_brief():
+    out, _, _ = _run(client=ChannelFake(), ad_budget=5.0)
+    for r in out["results"]:
+        for x in r["rounds"]:
+            assert x["campaign"].마케팅비용_억원 == 5.0 and x["eval"]["summary"]["광고비"] == 5.0
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

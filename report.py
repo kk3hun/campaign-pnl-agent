@@ -13,6 +13,7 @@ import pandas as pd
 import report_charts as rc
 import calibration
 from diagnosis import fmt_growth, pc_status, purchase_status, trend_change
+from wording import LABELS, glossary_df, term
 from finance import Assumptions, assumption_register
 
 E = html.escape
@@ -24,7 +25,7 @@ def pct(x, d=1):
 
 
 def won(x):
-    return f"{x:,.2f}억"
+    return f"{x:+,.1f}억" if x < 0 else f"{x:,.1f}억"
 
 
 def _img(fig, width="100%"):
@@ -40,12 +41,12 @@ def _tbl(df: pd.DataFrame, num_cols=(), badge_cols=(), cls="t") -> str:
         for c in df.columns:
             v = r[c]
             if c in badge_cols:
-                tds.append(f'<td><span class="b {BADGE.get(str(v), "ref")}">{E(str(v))}</span></td>')
+                tds.append(f'<td><span class="b {BADGE.get(str(v), "ref")}">{E(LABELS.get(str(v), str(v)))}</span></td>')
             elif c in num_cols and isinstance(v, (int, float)):
                 tds.append(f'<td class="n">{v:,.2f}</td>')
             else:
                 txt = '' if v is None or (isinstance(v, float) and math.isnan(v)) else str(v)
-                tds.append(f'<td class="neg">{E(txt)}</td>' if txt.startswith("▲") else f"<td>{E(txt)}</td>")
+                tds.append(f'<td class="neg">{E(txt)}</td>' if txt.startswith("-") and txt[1:2].isdigit() else f"<td>{E(txt)}</td>")
         body.append("<tr>" + "".join(tds) + "</tr>")
     return f'<table class="{cls}"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
 
@@ -80,11 +81,11 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:to
 
 def _pnl_df(ev):
     p = ev["pnl"]
-    f2 = lambda v: f"{v:,.2f}"  # noqa: E731
+    f2 = lambda v: f"{v:,.1f}"  # noqa: E731
     fp = lambda v: "" if v is None or pd.isna(v) else f"{v:.1%}"  # noqa: E731
     return pd.DataFrame({"항목": p["항목"].str.strip(), "작성 기준": p["작성 기준"], "캠페인 전": p["캠페인 전"].map(f2),
                          "구성비": p["구성비(전)"].map(fp), "캠페인 후": p["캠페인 후"].map(f2), "구성비 ": p["구성비(후)"].map(fp),
-                         "증감액": p["증감액"].map(lambda v: f"{v:+,.2f}"), "증감율": p["증감율"].map(fp), "비고": p["비고"]})
+                         "증감액": p["증감액"].map(lambda v: f"{v:+,.1f}"), "증감율": p["증감율"].map(fp), "비고": p["비고"]})
 
 
 def _division_df(diag, data):
@@ -92,7 +93,7 @@ def _division_df(diag, data):
     v = ps.copy()
     for col in [c for c in ps.columns if c.startswith("매출 신장률") or c == "최근 3개월"]:
         v[col] = ps[col].map(fmt_growth)
-    v["전체 대비(%p)"] = ps["전체 대비(%p)"].map(lambda x: "" if x == 0 else ("0.0" if abs(x) < 0.05 else (f"▲{abs(x):.1f}" if x < 0 else f"+{x:.1f}")))
+    v["전체 대비(%p)"] = ps["전체 대비(%p)"].map(lambda x: "" if x == 0 else ("0.0" if abs(x) < 0.05 else (f"{x:.1f}" if x < 0 else f"+{x:.1f}")))
     v["매출 비중"] = ps["매출 비중"].map(lambda x: f"{x:.1f}%")
     v["매입부문"] = v["매입부문"].where(v["매입부문"] != v["매입부문"].shift(), "")
     return v
@@ -101,9 +102,9 @@ def _division_df(diag, data):
 def _pc_html(data):
     d, tot = pc_status(data.pc)
     t = pd.DataFrame({"매입부문": d["매입부문"], "매입팀": d["매입팀"], "매입PC": d["매입PC"], "상품군": d.get("상품군", ""),
-                      "고객수(금년)": d["구매고객수(금년)"].map("{:,.0f}".format), "고객수 신장률": d["구매고객수 신장률"].map(fmt_growth),
-                      "구매금액(금년)": d["구매금액(금년)"].map("{:,.0f}".format), "금액 신장률": d["구매금액 신장률"].map(fmt_growth),
-                      "객단가(금년)": d["객단가(금년)"].map("{:,.0f}".format), "객단가 신장률": d["객단가 신장률"].map(fmt_growth), "부진 원인": d["원인"]})
+                      "구매고객수(금년)": d["구매고객수(금년)"].map("{:,.0f}".format), "구매고객수 신장률": d["구매고객수 신장률"].map(fmt_growth),
+                      "구매금액(금년)": d["구매금액(금년)"].map("{:,.0f}".format), "구매금액 신장률": d["구매금액 신장률"].map(fmt_growth),
+                      "객단가(금년)": d["객단가(금년)"].map("{:,.0f}".format), "객단가 신장률": d["객단가 신장률"].map(fmt_growth), "부진 원인": d["원인"].map(term)})
     for col in ("매입부문", "매입팀"):
         t[col] = t[col].where(t[col] != t[col].shift(), "")
     label = "가상 예시 데이터 — 실제 사내 수치 아님" if "가상" in str(data.meta.get("구매현황 시트", "")) else "사내 데이터"
@@ -132,20 +133,31 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
     net_sum = sum(f["eval"]["summary"]["증분영업이익_2개월"] for f in finals if f["eval"]["verdict"] != "반려")
 
     P = [f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{E(company)} 캠페인 손익 검토 보고서</title>
+<title>{E(company)} 상품군 캠페인 손익 검증 보고서</title>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;700&display=swap" rel="stylesheet">
 <style>{CSS}</style></head><body><div class="page">
 <header><div class="eyebrow">{E(company)} · 캠페인 손익 검토 · 내부 검토용</div>
-<h1>부진 상품군 캠페인 결과보고</h1>
+<h1>{E(company)} 상품군 캠페인 손익 검증 보고서</h1>
 <div class="meta"><span>작성 <b>{E(team)}</b></span><span>작성일 <b>{date.today():%Y.%m.%d}</b></span>
 <span>데이터 <b>산업통상부 주요 유통업체 매출동향(3사 합계)</b></span><span>분석 기간 <b>{E(diag.window_months[0])}~{E(diag.window_months[-1])}</b></span>
 <span>실행 <b>{E(out['mode'])}</b></span></div></header>"""]
+
+    # 분석 대상·마케팅 설정 (기본값이면 생략)
+    from brief import MarketingBrief
+    bf = MarketingBrief(**out["brief"]) if out.get("brief") else MarketingBrief()
+    focus = out.get("focus") or []
+    if focus or not bf.is_default():
+        mode_txt = ("담당자 지정 — " + ", ".join(focus)) if focus else "AI 자동 선정(부진 상품군)"
+        tasks = " · ".join(f"{t['대상상품군']} {t.get('상태', '')}/{t.get('캠페인과제', '')}" for t in diag.targets)
+        chips = " · ".join(E(x) for x in bf.labels()) or "기본값"
+        P.append(f"""<section class="summary"><b>분석 대상·선정방식</b> {E(mode_txt)} <span class="note">({E(tasks)})</span><br>
+<b>마케팅 설정</b> {chips}</section>""")
 
     # 요약
     items = "".join(
         f"<li><b>{E(r['target']['대상상품군'])}</b> — {E(f['campaign'].혜택유형)} {f['campaign'].할인율_퍼센트:g}%, 예상 +{f['campaign'].예상매출증가율_퍼센트:g}% · "
         f"2개월 증분 영업이익 {won(f['eval']['summary']['증분영업이익_2개월'])}(흑자 확률 {f['eval']['summary']['흑자확률']:.0%}) · "
-        f"<span class='b {BADGE[f['eval']['verdict']]}'>{E(r['conclusion'])}</span></li>" for r, f in zip(results, finals))
+        f"<span class='b {'cond' if r.get('needs_review') else BADGE[f['eval']['verdict']]}'>{E(r['conclusion'])}</span></li>" for r, f in zip(results, finals))
     P.append(f"""<section class="summary"><b>요약</b><ul>{items}</ul>
 <p class="note" style="margin:8px 0 0">{E(out['diag_summary'])}</p></section>
 <div class="kpis"><div class="kpi"><div class="v">{diag.total_avg:+.1f}%</div><div class="l">백화점 전체 최근 3개월</div></div>
@@ -166,7 +178,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
     P.append(f"""<h2>2. 진단·캠페인 근거</h2><p>{E(ctx_txt)}구매건수 {diag.count_avg:+.1f}% · 구매단가 {diag.price_avg:+.1f}%로
 단가 쪽이 낮아 원인 가설은 <b>{E(diag.cause)}</b>. 매출 증가의 {diag.decomposition['구매건수_기여%']}%는 건수, {diag.decomposition['구매단가_기여%']}%는 단가에서 나옴.</p>
 {_img(rc.diag_bar(diag), '78%')}""")
-    P.append(f"<b>매입부문별 매출 현황</b> <span class='note'>단위 %, ▲ = 감소</span>" + _tbl(_division_df(diag, data)))
+    P.append(f"<b>매입부문별 매출 현황</b> <span class='note'>단위 %, 차이 %p</span>" + _tbl(_division_df(diag, data)))
     if data is not None and data.pc is not None and len(data.pc):
         P.append(_pc_html(data))
     for r in results:
@@ -181,26 +193,26 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
     # 3. 손익 검증
     P.append("<h2>3. 캠페인 전후 손익 비교</h2><p class='note'>억원·월, 구성비 = 순매출 대비. 총매출 → 순매출(÷1.1) → 상품이익(순매출 × M/G, 공동판촉 시 적용 M/G) "
              "→ 매출차감액(에누리·사은·포인트) → 매출이익 → 판매관리비(광고판촉비·지급수수료·감가상각비) → 영업이익. "
-             "통과 = 2개월 증분 영업이익(다음 달 앞당김·타 상품군 잠식 차감) ≥ 0, 그리고 예상 증가율 ≤ 일괄 20%·상품군 변동성×2·혜택 반응계수×혜택률.</p>")
+             "승인 = 2개월 증분 영업이익(수요 선점·타 상품군 잠식 차감) ≥ 0, 그리고 예상 증가율 ≤ 일괄 20%·상품군 변동성×2·혜택 반응계수×혜택률.</p>")
     for r in results:
         for x in r["rounds"]:
             ev, c, v = x["eval"], x["campaign"], x["eval"]["summary"]
             ok = v["증분영업이익_2개월"] >= 0
             chk = pd.DataFrame([{"기준": c_["기준"], "실제값": c_["실제값"], "결과": "통과" if c_["통과"] else "미달"} for c_ in ev["checks"]])
             P.append(f"""<div class="campaign"><h3>{E(c.대상상품군)} {x['round']}안 — {E(c.혜택유형)} {c.할인율_퍼센트:g}%, 예상 증가율 {c.예상매출증가율_퍼센트:g}%
-<span class="b {BADGE[ev['verdict']]}">{E(ev['verdict'])}</span></h3>
+<span class="b {BADGE[ev['verdict']]}">{E(LABELS.get(ev['verdict'], ev['verdict']))}</span></h3>
 {_tbl(_pnl_df(ev), cls='t pnl')}
-<p class="note">2개월 보정: 캠페인 월 {v['증분영업이익']:+.2f}억 − 다음 달 앞당김 {v['앞당김']:.2f}억 − 타 상품군 잠식 {v['잠식']:.2f}억 = <b>{v['증분영업이익_2개월']:+.2f}억</b>
+<p class="note">2개월 보정: 캠페인 월 {v['증분영업이익']:+.1f}억 − 다음 달 앞당김 {v['앞당김']:.1f}억 − 타 상품군 잠식 {v['잠식']:.1f}억 = <b>{v['증분영업이익_2개월']:+.1f}억</b>
  · 기준 매출 {v['기준매출']:,.0f}억(3사 월 총매출 × 비중)</p>
-<p class="verdict {'ok' if ok else 'no'}">✔ {E(v['결론'])} 영업이익이 늘 확률 {v['흑자확률']:.0%}.</p>
+<p class="verdict {'ok' if ok else 'no'}">✔ {E(v['결론'])} 흑자 확률 {v['흑자확률']:.0%}.</p>
 {_tbl(chk, badge_cols=('결과',))}
-<p class="note">상품이익률 {v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%} · 본전에 필요한 매출 증가율 {pct(v['손익분기증가율'])} · 본전에 필요한 최소 M/G {pct(v['필요MG'])}</p>
+<p class="note">상품이익률 {v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%} · 손익분기 매출증가율 {pct(v['손익분기증가율'])} · 손익분기 M/G {pct(v['필요MG'])}</p>
 {_margin_adjust_html(ev)}
 <p><b>CFO 의견</b> {E(x['cfo'].판정사유)}<br><b>{'수정 요청' if ev['verdict'] == '반려' else '실행 조건'}</b> {E(x['cfo'].마케터에게)}</p></div>""")
 
     # 4. 인사이트·향후 방향
     hist = pd.DataFrame([{"상품군": x["campaign"].대상상품군, "안": x["round"], "혜택": f"{x['campaign'].혜택유형} {x['campaign'].할인율_퍼센트:g}%",
-                          "예상 증가율": f"{x['campaign'].예상매출증가율_퍼센트:g}%", "본전 증가율": pct(x["eval"]["summary"]["손익분기증가율"]),
+                          "예상 매출증가율": f"{x['campaign'].예상매출증가율_퍼센트:g}%", "손익분기 매출증가율": pct(x["eval"]["summary"]["손익분기증가율"]),
                           "2개월 영업이익": won(x["eval"]["summary"]["증분영업이익_2개월"]), "흑자 확률": f"{x['eval']['summary']['흑자확률']:.0%}",
                           "판정": x["eval"]["verdict"],
                           "수정 내역": x["campaign"].수정내역 or "—"} for r in results for x in r["rounds"]])
@@ -236,9 +248,10 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
         P.append("<h2>부록 B. 데이터 품질 점검</h2>" + _tbl(pd.DataFrame(data.quality), badge_cols=()))
         if data.meta:
             P.append("<h2>부록 C. 데이터 출처</h2>" + _tbl(pd.DataFrame(list(data.meta.items()), columns=["항목", "내용"])))
-    P.append(f"""<footer>본 보고서의 마진율·기준 매출 등은 공개 자료 기반 가정값이며 {E(company)} 사내 수치가 아님.
+    P.append("<h2>부록 D. 용어 정의</h2>" + _tbl(glossary_df()))
+    P.append(f"""<footer>본 보고서의 M/G·기준 매출 등은 공개 자료 기반 가정값이며 {E(company)} 사내 수치가 아님.
 진단 데이터는 롯데·현대·신세계 3사 합계 기준. 가설 페르소나는 실제 도입 시 CRM 세분화로 대체.</footer></div></body></html>""")
-    return "\n".join(P)
+    return term(chr(10).join(P))   # 표준 용어로 통일 (판정 배지는 LABELS로 별도)
 
 
 def to_excel_bytes(diag, out: dict, A: Assumptions | None = None, data=None) -> bytes:
@@ -253,7 +266,7 @@ def to_excel_bytes(diag, out: dict, A: Assumptions | None = None, data=None) -> 
                 rows.append({"상품군": c.대상상품군, "안": x["round"], "캠페인명": c.캠페인명, "혜택유형": c.혜택유형,
                              "할인율%": c.할인율_퍼센트, "예상증가율%": c.예상매출증가율_퍼센트, "마케팅비(억)": c.마케팅비용_억원,
                              "증분영업이익(억)": ev["summary"]["증분영업이익"], "상품이익률(전)": ev["summary"]["상품이익률_전"],
-                             "상품이익률(후)": ev["summary"]["상품이익률_후"], "본전증가율": ev["summary"]["손익분기증가율"],
+                             "상품이익률(후)": ev["summary"]["상품이익률_후"], "손익분기 매출증가율": ev["summary"]["손익분기증가율"],
                              "판정": ev["verdict"], "결론": ev["summary"]["결론"],
                              "CFO피드백": x["cfo"].마케터에게, "문구": c.문구})
         pd.DataFrame(rows).to_excel(xw, sheet_name="②③캠페인·검증이력", index=False)
@@ -264,4 +277,10 @@ def to_excel_bytes(diag, out: dict, A: Assumptions | None = None, data=None) -> 
         assumption_register(A).to_excel(xw, sheet_name="가정값", index=False)
         if data is not None:
             pd.DataFrame(data.quality).to_excel(xw, sheet_name="데이터품질", index=False)
+        from brief import FIELD_NAMES, MarketingBrief
+        bf = out.get("brief") or MarketingBrief().__dict__
+        rows_b = [{"항목": "분석 대상", "값": ("담당자 지정 — " + ", ".join(out.get("focus") or [])) if out.get("focus") else "AI 자동 선정"}]
+        rows_b += [{"항목": FIELD_NAMES.get(k, k), "값": ", ".join(map(str, v)) if isinstance(v, list) else ("(재무 가정값 사용)" if v is None else str(v))}
+                   for k, v in bf.items()]
+        pd.DataFrame(rows_b).to_excel(xw, sheet_name="마케팅설정", index=False)
     return buf.getvalue()
