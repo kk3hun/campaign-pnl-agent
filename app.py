@@ -10,9 +10,33 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
-import charts
+
+def _reload_changed_modules():
+    """배포 서버(Streamlit Cloud)는 GitHub 갱신 후 app.py만 다시 읽고, 이미 불러온 프로젝트 모듈은 옛 버전을 쓸 수 있음
+    → 파일 수정 시각이 바뀐 모듈만 의존 순서대로 다시 불러와 '새 app + 옛 config' 같은 ImportError를 막음."""
+    import importlib
+    import os
+    import sys
+    seen = sys.modules.setdefault("_app_module_mtimes", type(sys)("_app_module_mtimes")).__dict__
+    order = ["config", "wording", "brief", "data_loader", "release_parser", "diagnosis", "finance", "calibration",
+             "agents", "charts", "report_charts", "report"]
+    changed = False
+    for name in order:
+        mod = sys.modules.get(name)
+        path_ = getattr(mod, "__file__", None)
+        if not path_ or not os.path.exists(path_):
+            continue
+        mt = os.path.getmtime(path_)
+        if changed or seen.get(name, mt) != mt:     # 하나가 바뀌면 그 뒤(의존하는) 모듈도 함께
+            importlib.reload(mod)
+            changed = True
+        seen[name] = mt
+
+
+_reload_changed_modules()
+
+import charts  # noqa: E402
 from agents import _get_api_key, run_pipeline
 from brief import MarketingBrief
 from config import (BENEFITS, CATEGORIES, COMPANIES, DEFAULT_COMPANY, EXCLUDE_FROM_DIAGNOSIS, FIN, FOCUS_MAX, MARGIN, MKT_AGES,
@@ -190,7 +214,7 @@ with st.sidebar:
         up = st.file_uploader("매출동향 엑셀 업로드", type=["xlsx"],
                               help="산업부 「주요 유통업체 매출동향」 엑셀. 비우면 2026년 9월호 기본 데이터")
     with st.expander("용어 정의", expanded=False):
-        st.dataframe(glossary_df(), hide_index=True, use_container_width=True)
+        st.dataframe(glossary_df(), hide_index=True, width="stretch")
     A_base = dict(store_monthly=store, dept_share=s, margins=margins, max_growth=max_g, z_k=z_k, adv_rate=adv, card_fee=cfee,
                   invest=inv_, pull_forward=pf, cannibalization=can)
 
@@ -247,7 +271,7 @@ A = Assumptions(**A_base, shares=dict(zip(diag.table["상품군"], diag.table["�
 calib_table = None
 if use_calib and data.actuals is not None:
     A, calib_table = calibration.apply(data.actuals, A)
-run = c_run.button("분석 실행", type="primary", use_container_width=True, disabled=need_focus)
+run = c_run.button("분석 실행", type="primary", width="stretch", disabled=need_focus)
 if need_focus:
     c_run.caption("담당 상품군 1개 이상 선택 필요")
 q_ok = sum(q["결과"] == "정상" for q in data.quality)
@@ -316,7 +340,7 @@ def my_category(cat: str):
     kpi(k[1], f"{sh.iloc[-1]:.1f}%", "매출 비중", f"전월 대비 {sh.iloc[-1] - sh.iloc[-2]:+.1f}%p" if len(sh) > 1 else "")
     z = float(t["부진z"])
     kpi(k[2], f"{z:.2f}", "부진 지수(z)", f"z ≥ 1이면 부진 · σ {t['상대변동성']:.1f}%p")
-    st.plotly_chart(charts.focus_lines(data, cat), use_container_width=True, key=f"fl{cat}")
+    st.plotly_chart(charts.focus_lines(data, cat), width="stretch", key=f"fl{cat}")
     with st.expander("상세"):
         st.markdown(f'<div class="card muted"><b>{"성장 여지" if t["캠페인과제"] == "추가 신장" else "부진 원인"}</b> '
                     f'{E(t["원인설명"])} — {E(t["원인근거"])}</div>', unsafe_allow_html=True)
@@ -335,15 +359,15 @@ def my_category(cat: str):
                                        "객단가 신장률": p["객단가 신장률"].map(fmt_growth),
                                        "구매금액 신장률": p["구매금액 신장률"].map(fmt_growth)})
                          .style.map(lambda v: RED_TXT if isinstance(v, str) and v.startswith("-") else ""),
-                         hide_index=True, use_container_width=True)
-        st.plotly_chart(charts.share_bars(data, cat), use_container_width=True, key=f"sb{cat}")
-        st.plotly_chart(charts.growth_heatmap(data, highlight=cat), use_container_width=True, key=f"hm{cat}")
+                         hide_index=True, width="stretch")
+        st.plotly_chart(charts.share_bars(data, cat), width="stretch", key=f"sb{cat}")
+        st.plotly_chart(charts.growth_heatmap(data, highlight=cat), width="stretch", key=f"hm{cat}")
         st.markdown("##### 지난 캠페인 실적")
         if data.actuals is not None and (data.actuals["상품군"] == cat).any():
             cmp = calibration.compare(data.actuals)
             cmp = term_df(cmp[cmp["상품군"] == cat])
             st.dataframe(cmp.style.format({c_: "{:.1f}" for c_ in cmp.select_dtypes("number").columns}, na_rep=""),
-                         hide_index=True, use_container_width=True)
+                         hide_index=True, width="stretch")
         else:
             st.caption("기록 없음")
         st.markdown("##### 혜택 유형별 손익 미리보기",
@@ -351,7 +375,7 @@ def my_category(cat: str):
         prev_df = benefit_preview(cat, float(t["상대변동성"]), A, brief)
         st.dataframe(prev_df.style.map(lambda v: GREEN_TXT if isinstance(v, str) and v.startswith("●") else
                                        (RED_TXT if isinstance(v, str) and v.startswith("○") else "")),
-                     hide_index=True, use_container_width=True)
+                     hide_index=True, width="stretch")
         if brief.target_growth:
             A2 = replace(A, marketing_cost=brief.ad_budget)
             vol = float(t["상대변동성"])
@@ -402,7 +426,7 @@ with tabs[0]:
       else:
           kpi(k[1], "없음", "부진 상품군", "z ≥ 1 해당 없음")
       kpi(k[2], f"{diag.count_avg:+.1f}% / {diag.price_avg:+.1f}%", "구매건수 / 구매단가", "백화점 전체 · 최근 3개월")
-      st.plotly_chart(charts.gap_bar(diag), use_container_width=True)
+      st.plotly_chart(charts.gap_bar(diag), width="stretch")
 
       with st.expander("상세"):
           if out:
@@ -414,7 +438,7 @@ with tabs[0]:
               kpi(k2[0], f"{diag.context['온라인']:+.1f}%", "온라인 · 같은 기간", f"전체 유통 {diag.context['전체유통']:+.1f}%")
           kpi(k2[1], f"{diag.count_avg:+.1f}% / {diag.price_avg:+.1f}%", "구매건수 / 구매단가",
               f"기여 {diag.decomposition['구매건수_기여%']}% / {diag.decomposition['구매단가_기여%']}%")
-          st.plotly_chart(charts.channel_lines(data) if data.channel is not None else charts.purchase_lines(data), use_container_width=True)
+          st.plotly_chart(charts.channel_lines(data) if data.channel is not None else charts.purchase_lines(data), width="stretch")
           st.markdown("##### 매입부문별 매출 현황 (단위: %, 차이 %p)",
                       help="공개 자료(3사 합계)는 상품군별 구매고객수·금액이 없어 신장률로 표시")
           ps = purchase_status(diag, data)
@@ -427,12 +451,12 @@ with tabs[0]:
           view["매입부문"] = view["매입부문"].where(view["매입부문"] != view["매입부문"].shift(), "")
           st.dataframe(view.style.map(lambda v: RED_TXT if isinstance(v, str) and v.startswith("-") else "")
                        .apply(lambda r: [f"font-weight:700; {ROW_BG}" if r["매입부문"] == "백화점 전체" else "" for _ in r], axis=1),
-                       hide_index=True, use_container_width=True, height=36 * (len(view) + 1) + 4)
+                       hide_index=True, width="stretch", height=36 * (len(view) + 1) + 4)
           st.markdown("##### 상품군 진단 상세",
                       help="부진 지수(z) = 부진폭 ÷ 상대변동성(σ). 1 이상이면 부진. 우선순위 점수 = 부진폭 × 매출 비중")
           st.dataframe(term_df(diag.table.drop(columns=["상품군성격"]).assign(순위=lambda t: t["순위"].map(lambda v: "" if pd.isna(v) else str(int(v))))
                        .rename(columns={"부진z": "부진 지수(z)", "부진폭": "부진폭(%p)", "상대변동성": "상대변동성(σ)"})),
-                       hide_index=True, use_container_width=True)
+                       hide_index=True, width="stretch")
           if data.pc is not None and len(data.pc):
               pcd, tot = pc_status(data.pc)
               is_sample = "가상" in str(data.meta.get("구매현황 시트", ""))
@@ -450,10 +474,10 @@ with tabs[0]:
               for col in ("매입부문", "매입팀"):
                   v2[col] = v2[col].where(v2[col] != v2[col].shift(), "")
               st.dataframe(v2.style.map(lambda v: RED_TXT if isinstance(v, str) and v.startswith("-") else ""),
-                           hide_index=True, use_container_width=True)
+                           hide_index=True, width="stretch")
           st.markdown("##### 월별 증감률 · 구매건수/단가 추이")
-          st.plotly_chart(charts.growth_heatmap(data), use_container_width=True)
-          st.plotly_chart(charts.purchase_lines(data), use_container_width=True)
+          st.plotly_chart(charts.growth_heatmap(data), width="stretch")
+          st.plotly_chart(charts.purchase_lines(data), width="stretch")
 
 # ② 캠페인 — 상품군별 최종안 카드
 with tabs[1]:
@@ -498,7 +522,7 @@ with tabs[1]:
 포지셔닝 · {E(c.stp.포지셔닝)}<br>캠페인 방향 · {E(term(c.캠페인방향))}</div></div>""", unsafe_allow_html=True)
                 b.markdown(f"""<div class="card"><h4>가설 페르소나 · {E(p.이름)} ({p.나이}세, {E(p.직업)})</h4><div class="muted">
 쇼핑 습관 · {E(p.쇼핑습관)}<br>비구매 이유 · {E(p.안사는이유)}<br>반응 혜택 · {E(p.반응할혜택)}</div></div>""", unsafe_allow_html=True)
-                st.plotly_chart(charts.round_compare(res["rounds"]), use_container_width=True, key=f"rc{t['대상상품군']}")
+                st.plotly_chart(charts.round_compare(res["rounds"]), width="stretch", key=f"rc{t['대상상품군']}")
 
 
 # ③ 손익 검증
@@ -512,7 +536,7 @@ def pnl_view(ev, key):
                          "증감율": p["증감율"].map(fp), "비고": p["비고"]}))
     st.dataframe(view.style.apply(lambda row: [f"font-weight:700; {ROW_BG}" if row["항목"] in ("순매출", "매출이익", "영업이익")
                                                else "" for _ in row], axis=1),
-                 hide_index=True, use_container_width=True, height=388, key=key,
+                 hide_index=True, width="stretch", height=388, key=key,
                  column_config={"비고": st.column_config.TextColumn(width="large")})
     v = ev["summary"]
     st.markdown(f"""<div class="card muted">
@@ -521,7 +545,7 @@ def pnl_view(ev, key):
     ok = v["증분영업이익_2개월"] >= 0
     st.markdown(f'<div class="verdict">{badge("통과" if ok else "반려")}&nbsp; {E(term(v["결론"]))}</div>', unsafe_allow_html=True)
     st.dataframe(pd.DataFrame([{"승인 조건": term(c_["기준"]), "실제값": term(c_["실제값"]), "결과": "충족" if c_["통과"] else "미달"} for c_ in ev["checks"]])
-                 .style.map(lambda t: f"{RED_TXT};font-weight:700" if t == "미달" else ""), hide_index=True, use_container_width=True)
+                 .style.map(lambda t: f"{RED_TXT};font-weight:700" if t == "미달" else ""), hide_index=True, width="stretch")
 
 
 with tabs[2]:
@@ -572,7 +596,7 @@ with tabs[2]:
                        "분담 의무(A)": "분담 의무(A)", "추가 분담(A−D)": "백화점 추가 부담(A−D)", "적용 M/G": "적용 M/G"}
                 ma = ev["margin_adjust"][["할인율", "할인가", *ren]].rename(columns=ren)
                 st.dataframe(ma.style.format({"할인율": "{:.0%}", "적용 M/G": "{:.1%}", **{c_: "{:,.0f}" for c_ in ["할인가", *list(ren.values())[:-1]]}}),
-                             hide_index=True, use_container_width=True)
+                             hide_index=True, width="stretch")
 
     # 시뮬레이션 (분석 실행 없이도 사용 가능)
     with st.expander("시뮬레이션 — 조건별 증분 영업이익 계산"):
@@ -598,8 +622,8 @@ with tabs[2]:
                 f"{term(f['칸'])}: {f['현재값'] if isinstance(f['현재값'], str) else pct(f['현재값'])} → "
                 f"{f['권장값'] if isinstance(f['권장값'], str) else pct(f['권장값'])}" for f in sev["fixes"]))
         a_, b_ = st.columns(2)
-        a_.plotly_chart(charts.tornado(tornado(ci, A)), use_container_width=True, key="sim_tornado")
-        b_.plotly_chart(charts.sim_hist(sev["sim"]), use_container_width=True, key="sim_hist")
+        a_.plotly_chart(charts.tornado(tornado(ci, A)), width="stretch", key="sim_tornado")
+        b_.plotly_chart(charts.sim_hist(sev["sim"]), width="stretch", key="sim_hist")
         pnl_view(sev, "simpnl")
 
 # 결과보고
@@ -612,16 +636,16 @@ with tabs[3]:
         html_doc = term(build_html(diag_run, out, team, data_run, A_run))
         lead("검증 보고서 생성 완료", "HTML · 엑셀 · JSON 내려받기")
         d1, d2, d3 = st.columns(3)
-        d1.download_button("검증 보고서 HTML", html_doc, f"{out['company']}_캠페인_결과보고.html", "text/html", use_container_width=True)
+        d1.download_button("검증 보고서 HTML", html_doc, f"{out['company']}_캠페인_결과보고.html", "text/html", width="stretch")
         d2.download_button("검증 결과 엑셀", to_excel_bytes(diag_run, out, A_run, data_run), f"{out['company']}_캠페인_검증결과.xlsx",
-                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
         d3.download_button("원자료 JSON", json.dumps(
             {"focus": out.get("focus", []), "brief": out.get("brief", {}),
              "results": [{"상품군": r["target"]["대상상품군"], "선정방식": r["target"].get("선정방식"), "결론": r["conclusion"],
                           "이력": [x["campaign"].model_dump() | {"판정": x["eval"]["verdict"]} for x in r["rounds"]]}
-                         for r in out["results"]]}, ensure_ascii=False, indent=2), "결과.json", "application/json", use_container_width=True)
+                         for r in out["results"]]}, ensure_ascii=False, indent=2), "결과.json", "application/json", width="stretch")
         with st.expander("보고서 미리 보기", expanded=True):
-            components.html(html_doc, height=1500, scrolling=True)
+            st.iframe(html_doc, height=1500)   # 보고서 미리 보기 (보고서 HTML은 값마다 이스케이프됨)
 
 # ── 사이드바 '데이터 · 가정값 관리' 내용 (데이터를 읽은 뒤 채움) ─────────────
 with data_box:
@@ -631,17 +655,17 @@ with data_box:
             st.markdown("##### 전월 대비 진단 변화", help="최신월을 뺀 전월 기준 진단과 비교")
             st.dataframe(term_df(tc).rename(columns={"부진 z 변화": "부진 지수(z) 변화"}).style.format(precision=2).map(
                 lambda t: f"{RED_TXT};font-weight:700" if t == "신규 부진" else (f"{GREEN_TXT};font-weight:700" if t == "부진 해소" else "")),
-                hide_index=True, use_container_width=True)
+                hide_index=True, width="stretch")
         if data.actuals is not None:
             st.markdown("##### 과거 캠페인 예측 대비 실적" + (" (가상 예시)" if "가상" in str(data.meta.get("실적입력 시트", "")) else ""))
             cmp = term_df(calibration.compare(data.actuals))
             st.dataframe(cmp.style.format({**{c_: "{:.1f}" for c_ in cmp.select_dtypes("number").columns},
                                            term("예측 반응계수"): "{:.2f}", term("실제 반응계수"): "{:.2f}", "오차(%p)": "{:+.1f}"}, na_rep=""),
-                         hide_index=True, use_container_width=True)
+                         hide_index=True, width="stretch")
             if calib_table is not None:
                 st.markdown("##### 실적 보정 계수", help="보정값 = (기본값 × 2 + 실적 합) ÷ (2 + 건수)")
                 st.dataframe(term_df(calib_table).style.format({"기본값": "{:.3f}", "실적 평균": "{:.3f}", "보정값": "{:.3f}"}),
-                             hide_index=True, use_container_width=True)
+                             hide_index=True, width="stretch")
         if out and out.get("log_lines"):
             st.markdown("##### 실행 로그")
             st.code("\n".join(x.replace("→ 통과", "→ 승인") for x in out["log_lines"]), language=None)
@@ -649,18 +673,18 @@ with data_box:
             st.markdown("##### Claude 호출 기록")
             for f_ in out.get("fallbacks", []):
                 st.warning(f_)
-            st.dataframe(pd.DataFrame(out["llm_log"]), hide_index=True, use_container_width=True)
+            st.dataframe(pd.DataFrame(out["llm_log"]), hide_index=True, width="stretch")
         st.markdown("##### 데이터 품질 점검")
         st.markdown("".join(f'<div class="card" style="padding:8px 12px">{badge(q["결과"])} <b>{E(q["점검 항목"])}</b>'
                             f'<div class="muted">{E(q["내용"])}</div></div>' for q in data.quality), unsafe_allow_html=True)
         st.markdown("##### 데이터 출처")
         if data.meta:
-            st.dataframe(pd.DataFrame(list(data.meta.items()), columns=["항목", "내용"]), hide_index=True, use_container_width=True)
+            st.dataframe(pd.DataFrame(list(data.meta.items()), columns=["항목", "내용"]), hide_index=True, width="stretch")
         st.markdown("##### 가정값 출처표")
-        st.dataframe(term_df(assumption_register(A)), hide_index=True, use_container_width=True)
+        st.dataframe(term_df(assumption_register(A)), hide_index=True, width="stretch")
         st.markdown("##### 원자료")
-        st.dataframe(data.growth, use_container_width=True)
-        st.dataframe(data.purchase, use_container_width=True)
-        st.dataframe(data.share, use_container_width=True)
+        st.dataframe(data.growth, width="stretch")
+        st.dataframe(data.purchase, width="stretch")
+        st.dataframe(data.share, width="stretch")
         if data.channel is not None:
-            st.dataframe(data.channel, use_container_width=True)
+            st.dataframe(data.channel, width="stretch")
