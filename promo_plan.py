@@ -81,13 +81,14 @@ def plan_table(out: dict, A: Assumptions, month: str | None = None) -> pd.DataFr
         gp = v.get("기간증가율", ev["campaign"]["growth"] / f)
         sp = v["판촉비내역"]
         benefit_cost = sp["매출차감액"] + sp["공동판촉 분담액"]
+        cut_cost = sp.get("마진 인하분", 0.0)                 # 수수료 인하로 덜 받는 금액
         fixed = sp["캠페인 광고비"] + sp["투자비(총액)"]
         share = dept_share_of(c.혜택유형, A)
         md = total_days / f if f > 0 else 30                     # 한 달 일수
         purpose = brief.get("goal") if brief.get("goal", "AI에게 맡김") != "AI에게 맡김" else c.캠페인방향
         content = (f"{c.캠페인명} — {benefit_label(c.혜택유형, c.할인율_퍼센트)}"
                    + (f" {period_label(w)}" if period_label(w) else "")
-                   + (f" (당사 {share:.0%})" if BENEFITS[c.혜택유형]["처리"] != "투자형" else "")
+                   + (f" (당사 {share:.0%})" if BENEFITS[c.혜택유형]["처리"] not in ("투자형", "마진인하") else "")
                    + (f" · 참여: {brief['brands']}" if brief.get("brands") else ""))
         miss = item_checks(c, brief)
         eff = efficiency(v)
@@ -99,12 +100,14 @@ def plan_table(out: dict, A: Assumptions, month: str | None = None) -> pd.DataFr
             enuri = cost if c.혜택유형 in ENURI else 0.0
             sa = 0.0 if c.혜택유형 in ENURI else cost
             fx = fixed * 100 if i == 0 else 0.0
+            mc = cut_cost * k * 100
             rows.append({
                 "상품군": c.대상상품군, "주차": f"{i + 1}주차", "기간": span,
                 "유형": "타겟" if brief.get("grades") else "오픈",
                 "타깃 고객": c.stp.타깃, "행사 내용": content,
                 "매출 추정": round(sales, 1), "사은 비용 추정(당사 부담)": round(sa, 1), "당사 분담율": share,
-                "에누리 추정": round(enuri, 1), "프로모션비용 계": round(sa + enuri, 1), "광고비·투자비": round(fx, 1),
+                "에누리 추정": round(enuri, 1), "마진 인하분": round(mc, 1), "프로모션비용 계": round(sa + enuri + mc, 1),
+                "광고비·투자비": round(fx, 1),
                 "행사 목적": purpose, "평시 매출": round(base, 1), "신장률": gp, "증감액": round(sales - base, 1),
                 "2개월 증분 영업이익(억)": round(v["증분영업이익_2개월"], 2) if i == 0 else None,
                 "판촉비 1억당 증분 매출(억)": round(eff["매출효율"], 2) if i == 0 and eff["매출효율"] else None,

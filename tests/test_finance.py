@@ -490,6 +490,46 @@ def test_budget_hold_is_not_in_plan_and_prev_promo_is_optional():
     assert "가정용품" not in set(pt["상품군"])                                    # 집행하지 않음은 계획에서 제외
 
 
+# ── 마진 인하 · 외형 확대 목표 ──
+def test_margin_cut_cost_depends_on_scope():
+    from finance import op_delta2, promo_spend
+    _, _, A0, _ = setup()
+    B, m, om = A0.base_for("잡화"), A0.margins["잡화"], A0.other_margin("잡화")
+    excess = A0.__class__(**{**A0.__dict__, "cut_scope": "초과분"})
+    whole = A0.__class__(**{**A0.__dict__, "cut_scope": "전체"})
+    # 매출이 안 늘면: 초과분은 광고비만 손해, 전체는 기존 매출 전체에 마진을 깎아 줌
+    assert approx(float(op_delta2(B, 0.0, m, 0.02, A0.marketing_cost, excess, "마진인하", om)), -A0.marketing_cost, 1e-9)
+    loss_whole = float(op_delta2(B, 0.0, m, 0.02, A0.marketing_cost, whole, "마진인하", om))
+    assert approx(loss_whole, -A0.marketing_cost - B / A0.vat * 0.02, 1e-6)
+    sp = promo_spend(B, 0.10, m, 0.02, A0.marketing_cost, excess, "마진인하")
+    assert approx(sp["마진 인하분"], B * 0.10 / A0.vat * 0.02, 1e-9) and sp["매출차감액"] == 0.0
+
+
+def test_margin_cut_only_in_growth_goal():
+    from brief import MarketingBrief
+    from config import CORE_BENEFITS
+    assert "마진인하" not in MarketingBrief().allowed_benefits and MarketingBrief().is_default()
+    out, _, _ = _run()
+    assert all(x["campaign"].혜택유형 != "마진인하" for r in out["results"] for x in r["rounds"])
+
+
+def test_growth_goal_maximizes_store_gross_within_loss_limit():
+    from config import GROWTH_GOAL
+    base, _, _ = _run()
+    for kw in ({}, {"cut_scope": "전체"}, {"cut_scope": "전체", "loss_limit": 60.0}, {"promo_budget": 30.0}):
+        out, _, _ = _run(goal=GROWTH_GOAL, **kw)
+        lim = kw.get("loss_limit", 10.0)
+        for r, r0 in zip(out["results"], base["results"]):
+            v = r["rounds"][-1]["eval"]["summary"]
+            if r["passed"]:
+                assert v["증분영업이익_2개월"] >= -lim - 1e-9                       # 허용 손실 안
+                if "promo_budget" not in kw:
+                    assert v["외형순증"] >= r0["rounds"][-1]["eval"]["summary"]["외형순증"] - 1e-6   # 이익 기준보다 외형이 작지 않음
+            assert v["외형순증"] <= v["증분총매출"] + 1e-9                            # 잠식·앞당김을 뺀 점포 순증
+    out, _, _ = _run(goal=GROWTH_GOAL)
+    assert any(r["rounds"][-1]["campaign"].혜택유형 == "마진인하" for r in out["results"])
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

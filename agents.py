@@ -28,11 +28,11 @@ from pydantic import BaseModel, Field, ValidationError
 
 from brief import MarketingBrief
 from wording import benefit_label
-from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
+from config import BENEFITS, COMPANIES, CORE_BENEFITS, DEFAULT_COMPANY, EFFORT, FIN, MARGIN_CUT_GRID, MODEL
 from diagnosis import Diagnosis
 from finance import Assumptions, CampaignInput, allocate_budget, evaluate, growth_caps, period_label, summarize_for_llm
 
-BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트", "체험행사"]
+BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트", "체험행사", "마진인하"]
 COPY_MAX = FIN["copy_max_len"]
 
 
@@ -141,7 +141,7 @@ class LLM:
             {"name": "simulate_campaign",
              "description": "캠페인 조건으로 손익 엔진을 돌려 판정·2개월 증분 영업이익·증가율 상한·손익분기 매출증가율을 받는다. 제출 전에 여러 안을 비교할 때 쓴다.",
              "input_schema": {"type": "object", "properties": {
-                 "혜택유형": {"type": "string", "enum": list(allowed or BENEFITS)},
+                 "혜택유형": {"type": "string", "enum": list(allowed or CORE_BENEFITS)},
                  "할인율_퍼센트": {"type": "number"}, "예상매출증가율_퍼센트": {"type": "number"},
                  "기간_주": {"type": "number", "description": "1~4주(하루 = 1/7), 생략하면 마케팅 설정 기간"}},
                  "required": ["혜택유형", "할인율_퍼센트", "예상매출증가율_퍼센트"]}},
@@ -252,7 +252,8 @@ def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions,
             notes.append("체험행사는 할인율 0")
         c.할인율_퍼센트 = 0.0
     else:
-        lo, hi = A.discount_min * 100, A.discount_max * 100
+        lo, hi = ((MARGIN_CUT_GRID[0] * 100, MARGIN_CUT_GRID[1] * 100) if c.혜택유형 == "마진인하"   # 마진 인하폭 1~5%p
+                  else (A.discount_min * 100, A.discount_max * 100))
         if not lo <= c.할인율_퍼센트 <= hi:
             clamped = min(max(c.할인율_퍼센트, lo), hi)
             notes.append(f"할인율 {c.할인율_퍼센트:g}% → 정책 범위 {clamped:g}%")
@@ -334,6 +335,8 @@ def _copy(company, cat, cause, bt, d, brief: MarketingBrief | None = None):
         txt = f"[{company}] {cat} {EXPERIENCE.get(cat, '체험 클래스')} 오픈! 이번 달 매장에서 직접 경험해 보세요."
     elif bt == "사은행사":
         txt = f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. 이번 달 매장에서 만나보세요."
+    elif bt == "마진인하":           # 수수료 인하분으로 브랜드가 물량·단독 상품을 늘림 — 고객 문구에 마진 얘기는 없음
+        txt = f"[{company}] {cat} 인기 브랜드 물량 확대전! 단독 상품·신상품을 이번 달 매장에서 만나보세요."
     else:
         label = {"공동판촉할인": "할인", "에누리쿠폰": "할인 쿠폰", "카드청구할인": "카드 청구 할인", "포인트": "포인트 추가 적립"}[bt]
         txt = f"[{company}] {cat} {hook} {d:g}% {label}! 이번 달 매장에서 만나보세요."
@@ -440,7 +443,12 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                  brief: MarketingBrief | None = None, focus: list[str] | None = None) -> dict:
     max_rej = FIN["max_rejections"] if max_rejections is None else max_rejections
     brief = brief or MarketingBrief()
-    allowed = brief.allowed_benefits
+    allowed = list(brief.allowed_benefits)
+    if brief.growth_mode:                                    # 외형 확대: 허용 손실 안에서 점포 순증 총매출 최대, 마진 인하 사용 가능
+        A = replace(A, objective="외형", loss_limit=brief.loss_limit, cut_scope=brief.cut_scope)
+        if "마진인하" not in allowed and set(allowed) == set(CORE_BENEFITS):
+            allowed.append("마진인하")
+            brief = replace(brief, allowed_benefits=allowed)     # 마케터 입력 규칙도 같은 범위로
     if abs(brief.ad_budget - A.marketing_cost) > 1e-9:      # 사람이 정한 광고비만 반영(AI는 못 바꿈)
         A = replace(A, marketing_cost=brief.ad_budget)
     if brief.partner_share is not None:                      # 협력사와 협의된 분담률이 있으면 이 캠페인에만
