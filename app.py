@@ -143,29 +143,23 @@ def lead(text, more=""):
 
 RED_TXT, GREEN_TXT, ROW_BG = "color:#f27a86", "color:#4cb782", "background-color:#16172a"
 
-# ── 사이드바 ───────────────────────────────────────────────
+# ── 사이드바 (분석 설정 · 마케팅 설정 · 손익 가정 · 실행 옵션 · 데이터) ─────────────
 with st.sidebar:
-    st.markdown("### 실행 설정")
+    st.markdown("### 분석 설정")
     company = st.selectbox("대상 백화점", list(COMPANIES), index=list(COMPANIES).index(DEFAULT_COMPANY),
                            help="진단 데이터는 3사 합계로 동일. 멤버십 포인트 등 회사별 설정과 캠페인 문구·보고서가 선택한 백화점 기준으로 작성됨")
-    team = st.text_input("작성 부서", "(작성 부서)", help="결과 보고서 작성자 칸에 표시")
-    has_key = bool(_get_api_key())
-    use_llm = st.toggle("LLM 에이전트 사용 (Claude)", value=has_key, disabled=not has_key,
-                        help=f"{MODEL}. API 키는 .streamlit/secrets.toml 또는 환경변수 ANTHROPIC_API_KEY")
-    max_rej = st.slider("최대 재제안 횟수", 1, 3, FIN["max_rejections"], help="CFO 에이전트 반려 후 마케터 에이전트가 다시 제안하는 최대 횟수")
-    st.markdown("### 분석 대상")
-    pick_mode = st.radio("분석 대상", ["AI가 부진 상품군 자동 선정", "내 담당 상품군 지정"], label_visibility="collapsed",
+    pick_mode = st.radio("분석 대상", ["AI 자동 선정(부진 상품군)", "담당 상품군 지정"],
                          help="지정하면 상태(부진·주의·관찰·양호)와 상관없이 그 상품군을 기준으로 진단·제안·검증·보고")
     focus = []
-    if pick_mode == "내 담당 상품군 지정":
+    if pick_mode == "담당 상품군 지정":
         focus = st.multiselect(f"담당 상품군 (최대 {FOCUS_MAX}개)", CATEGORIES, max_selections=FOCUS_MAX,
-                               placeholder="상품군 선택")
+                               placeholder="상품군 선택", label_visibility="collapsed")
         if any(c in EXCLUDE_FROM_DIAGNOSIS for c in focus):
-            st.warning("식품은 명절 시기 차이로 증감률 변동이 커서 진단 신뢰도가 낮음")
-    st.markdown("### 마케팅 설정")
-    mkt_box = st.container()        # 데이터 기간(시작 월 선택지)을 알아야 해서 데이터를 읽은 뒤 채움
-    st.markdown("### 손익 가정")
-    with st.expander("매출·M/G·분담률·판관비", expanded=False):
+            st.caption("⚠ 식품은 명절 시기 차이로 증감률 변동이 커서 진단 신뢰도가 낮음")
+    st.markdown("### 세부 설정")
+    mkt_box = st.container()        # 마케팅 설정 — 데이터 기간(시작 월 선택지)을 알아야 해서 데이터를 읽은 뒤 채움
+    with st.expander("손익 가정", expanded=False):
+        st.caption("매출 · M/G · 분담률 · 판관비")
         store = st.number_input("3사 월 총매출 (억원)", 1000.0, 100000.0, float(STORE_MONTHLY_GROSS), 500.0,
                                 help="상품군 기준 월 총매출 = 3사 월 총매출 × 상품군 매출 비중. 2025 상반기 17조 6,215억(언론 집계) ÷ 6")
         s = st.slider("공동판촉 백화점 분담률(s)", 0.0, 1.0, FIN["dept_share"], 0.05,
@@ -176,25 +170,34 @@ with st.sidebar:
                          help="지급수수료 = 순매출 × 카드결제 비중 80% × 카드수수료율")
         inv_ = st.number_input("캠페인 투자비 (억원, 5년 정액상각)", 0.0, 50.0, FIN["invest"], 0.5, help="감가상각비 = 투자비 ÷ 5년 ÷ 12 (월)")
         margins = {c: st.slider(f"M/G — {c}", 0.05, 0.40, MARGIN[c], 0.01, help="거래조건 M/G(상품이익률). 상품이익 = 순매출 × M/G") for c in CATEGORIES}
-    with st.expander("승인 기준", expanded=False):
+        st.caption("승인 기준")
         max_g = st.slider("일괄 상한", 0.05, 0.50, FIN["max_growth"], 0.01,
                           help="승인 = 2개월 증분 영업이익 ≥ 0, 그리고 예상 매출증가율 ≤ 증가율 상한(일괄 상한 · 상대변동성 × k · 반응계수 × 혜택률 중 최솟값)")
         z_k = st.slider("변동성 상한 배수(k)", 0.5, 4.0, FIN["z_k"], 0.5, help="상대변동성(σ) × k를 예상 매출증가율 상한으로 사용")
-    with st.expander("2개월 보정 · 실적 보정", expanded=False):
+        st.caption("2개월 보정 · 실적 보정")
         pf = st.slider("수요 선점률", 0.0, 0.5, FIN["pull_forward"], 0.05, help="캠페인 증분 순매출 중 다음 달 수요를 앞당긴 비중. 2개월 손익에서 차감")
         can = st.slider("타 상품군 잠식률", 0.0, 0.5, FIN["cannibalization"], 0.05, help="캠페인 증분 순매출 중 다른 상품군에서 이동한 비중. 2개월 손익에서 차감")
         use_calib = st.toggle("과거 캠페인 실적으로 계수 보정", value=True, help="보정값 = (기본값 × 2 + 실적 합) ÷ (2 + 건수). 반응계수·사용률에 적용")
+    with st.expander("실행 옵션", expanded=False):
+        has_key = bool(_get_api_key())
+        use_llm = st.toggle("LLM 에이전트 사용 (Claude)", value=has_key, disabled=not has_key,
+                            help=f"{MODEL}. API 키는 .streamlit/secrets.toml 또는 환경변수 ANTHROPIC_API_KEY")
+        max_rej = st.slider("최대 재제안 횟수", 1, 3, FIN["max_rejections"], help="CFO 에이전트 반려 후 마케터 에이전트가 다시 제안하는 최대 횟수")
+        st.caption(f"모드: {'Claude ' + MODEL if (has_key and use_llm) else '오프라인 규칙 기반 (API 키 없음)' if not has_key else '오프라인 규칙 기반'}")
+    data_box = st.expander("데이터 · 가정값 관리", expanded=False)
+    with data_box:
+        up = st.file_uploader("매출동향 엑셀 업로드", type=["xlsx"],
+                              help="산업부 「주요 유통업체 매출동향」 엑셀. 비우면 2026년 9월호 기본 데이터")
+    with st.expander("용어 정의", expanded=False):
+        st.dataframe(glossary_df(), hide_index=True, use_container_width=True)
     A_base = dict(store_monthly=store, dept_share=s, margins=margins, max_growth=max_g, z_k=z_k, adv_rate=adv, card_fee=cfee,
                   invest=inv_, pull_forward=pf, cannibalization=can)
 
 # ── 상단 · 데이터 ─────────────────────────────────────────
-st.markdown("""<div class="hero"><div class="ey">DEPARTMENT STORE · CAMPAIGN P&amp;L VALIDATION</div>
+c_up, c_run = st.columns([5, 1], vertical_alignment="bottom")
+c_up.markdown("""<div class="hero"><div class="ey">DEPARTMENT STORE · CAMPAIGN P&amp;L VALIDATION</div>
 <h1>상품군 캠페인 손익 사전검증</h1>
-<p>매출 진단 → 캠페인 기획 → 2개월 증분 영업이익 검증 · 산업통상부 주요 유통업체 매출동향 기반</p></div>""", unsafe_allow_html=True)
-
-c_up, c_run = st.columns([4, 1])
-up = c_up.file_uploader("산업부 「주요 유통업체 매출동향」 엑셀 (비우면 2026년 9월호 기본 데이터)", type=["xlsx"],
-                        label_visibility="collapsed")
+<p>매출 진단 → 캠페인 기획 → 2개월 증분 영업이익 검증</p></div>""", unsafe_allow_html=True)
 try:
     data = load_excel(up if up else SAMPLE)
 except Exception as ex:  # noqa: BLE001
@@ -203,13 +206,14 @@ except Exception as ex:  # noqa: BLE001
 last = pd.Period(str(data.growth.index[-1]), freq="M")
 months_opt = [str(last + i) for i in range(1, 13)]
 with mkt_box:
-    with st.expander("캠페인 목표·타깃", expanded=False):
+    with st.expander("마케팅 설정", expanded=False):
+        st.caption("목표 · 타깃 — 비우면 AI 판단")
         goal = st.selectbox("캠페인 목표", MKT_GOALS, help="설정 시 마케터 에이전트가 이 목표 안에서 제안. 진단 원인과 다르면 '진단과의 차이'에 기록")
         tgrow = st.number_input("목표 매출 신장률(%)", 0.0, 30.0, 0.0, 0.5, help="0이면 미설정. 입력 시 증가율 상한·손익분기 매출증가율과 비교 표시")
         ages = st.multiselect("타깃 연령대", MKT_AGES, placeholder="비우면 AI 판단")
         grades = st.multiselect("타깃 고객 등급", MKT_GRADES, placeholder="비우면 AI 판단")
         gender = st.radio("성별", MKT_GENDERS, horizontal=True)
-    with st.expander("시기·채널·혜택·필수 사항", expanded=False):
+        st.caption("시기 · 채널 · 혜택 · 필수 사항")
         start = st.selectbox("캠페인 시작 월", months_opt, help="기본은 데이터 마지막 달 다음 달")
         season = st.selectbox("연계 시즌·이슈", MKT_SEASONS)
         if season == "직접 입력":
@@ -240,29 +244,25 @@ run = c_run.button("분석 실행", type="primary", use_container_width=True, di
 if need_focus:
     c_run.caption("담당 상품군 1개 이상 선택 필요")
 q_ok = sum(q["결과"] == "정상" for q in data.quality)
-c_up.markdown(f'<div class="cap">{"업로드 파일" if up else "기본 데이터 · 산업통상부 2026.9"} · {E(data.period)} · '
-              f'품질 점검 {q_ok}/{len(data.quality)} · 분석 대상: '
-              f'{E("담당자 지정 — " + ", ".join(focus)) if focus else "AI 자동 선정"}'
-              f'{" · 마케팅 설정 " + str(len(brief.changed())) + "개 적용" if not brief.is_default() else ""}</div>', unsafe_allow_html=True)
+st.markdown(f'<div class="cap">{"업로드 데이터" if up else "산업통상부 2026.9"} · {E(data.period)} · '
+            f'품질 {q_ok}/{len(data.quality)} · {E("담당 상품군 " + ", ".join(focus)) if focus else "AI 자동 선정"}'
+            f'{" · 마케팅 설정 " + str(len(brief.changed())) + "개" if not brief.is_default() else ""}</div>', unsafe_allow_html=True)
 for w in data.warnings:
     st.warning(w)
 
 # 아래 두 자리는 실행 여부와 상관없이 항상 만들어 둠 — 화면 구성이 바뀌면 탭 선택이 첫 탭으로 초기화되기 때문
 run_box, info_box = st.container(), st.container()
 if run:
-    with run_box, st.status("분석 실행 중", expanded=False) as stt:
+    with run_box, st.spinner("분석 실행 중 — 진단 → 캠페인 기획 → 손익 검증"):
         try:
             key = (hashlib.md5(up.getvalue() if up else SAMPLE.read_bytes()).hexdigest(),
                    json.dumps(A_base, sort_keys=True, default=str), use_calib, company, use_llm, max_rej,
                    tuple(focus), json.dumps(asdict(brief), sort_keys=True, default=str))
             out = cached_pipeline(key, diag, A, use_llm, max_rej, company, brief, tuple(focus))
-            for line in out.get("log_lines", []):
-                stt.write(line.replace("→ 통과", "→ 승인"))
             st.session_state.update(out=out, diag=diag, data=data, A=A, brief=brief)
-            stt.update(label="실행 완료", state="complete")
+            st.toast("분석 완료", icon="✅")
         except Exception as ex:  # noqa: BLE001
-            stt.update(label="실행 오류", state="error")
-            st.error(f"실행 오류: {ex}")
+            run_box.error(f"실행 오류: {ex}")
 
 out = st.session_state.get("out")
 if out and out.get("company") != company:
@@ -270,11 +270,6 @@ if out and out.get("company") != company:
 diag_run = st.session_state.get("diag", diag)
 A_run = st.session_state.get("A", A)
 brief_run = st.session_state.get("brief", brief)
-
-done = [True, bool(out), bool(out), bool(out)]
-st.markdown('<div class="steps">' + '<span class="ar">→</span>'.join(
-    f'<span class="s {"done" if d else ""}"><span class="d"></span>{n}</span>'
-    for n, d in zip(["① 매출 진단", "② 캠페인 기획", "③ 손익 검증", "④ 결과 보고"], done)) + "</div>", unsafe_allow_html=True)
 
 tabs = st.tabs(["매출 진단", "캠페인 기획", "손익 검증", "결과 보고"])
 
@@ -389,9 +384,13 @@ with tabs[0]:
            f"주요 원인: {E(' · '.join(c.replace(' ↓', ' 감소') for c in causes))}" if causes else "")
       k = st.columns(3)
       kpi(k[0], f"{diag.total_avg:+.1f}%", "백화점 전체 · 최근 3개월", f"{diag.window_months[0]} ~ {diag.window_months[-1]}")
-      kpi(k[1], names_, "부진 상품군", "부진 지수 z ≥ 1")
-      kpi(k[2], " · ".join(causes) if pc_based else term(f"{diag.cause} 문제"), "부진 원인",
-          "매장 구매 현황 기준" if pc_based else "전체 기준 가설")
+      if tg:
+          top = max(tg, key=lambda t: t["최근3개월증감률_전체"] - t["최근3개월증감률_상품군"])
+          kpi(k[1], f"{top['최근3개월증감률_상품군'] - top['최근3개월증감률_전체']:+.1f}%p", "최대 부진폭",
+              f"{top['대상상품군']} · z {top['부진z']:.2f}")
+      else:
+          kpi(k[1], "없음", "부진 상품군", "z ≥ 1 해당 없음")
+      kpi(k[2], f"{diag.count_avg:+.1f}% / {diag.price_avg:+.1f}%", "구매건수 / 구매단가", "백화점 전체 · 최근 3개월")
       st.plotly_chart(charts.gap_bar(diag), use_container_width=True)
 
       with st.expander("상세"):
@@ -593,6 +592,7 @@ with tabs[3]:
         st.info("‘분석 실행’ 시 검증 보고서 생성")
     else:
         data_run = st.session_state.get("data", data)
+        team = st.text_input("작성 부서", "(작성 부서)", help="검증 보고서 작성자 칸에 표시")
         html_doc = term(build_html(diag_run, out, team, data_run, A_run))
         lead("검증 보고서 생성 완료", "HTML · 엑셀 · JSON 내려받기")
         d1, d2, d3 = st.columns(3)
@@ -607,11 +607,9 @@ with tabs[3]:
         with st.expander("보고서 미리 보기", expanded=True):
             components.html(html_doc, height=1500, scrolling=True)
 
-# ── 사이드바 아래: 실행 모드 · 데이터·가정 ─────────────────────
-with st.sidebar:
-    st.markdown("### 상태")
-    st.caption(f"모드: {'Claude ' + MODEL if (has_key and use_llm) else '오프라인 규칙 기반 (API 키 없음)' if not has_key else '오프라인 규칙 기반'}")
-    with st.expander("데이터 · 가정값 관리", expanded=False):
+# ── 사이드바 '데이터 · 가정값 관리' 내용 (데이터를 읽은 뒤 채움) ─────────────
+with data_box:
+    if True:   # 업로더 아래에 이어서 표시
         tc = trend_change(data)
         if tc is not None:
             st.markdown("##### 전월 대비 진단 변화", help="최신월을 뺀 전월 기준 진단과 비교")
@@ -628,6 +626,9 @@ with st.sidebar:
                 st.markdown("##### 실적 보정 계수", help="보정값 = (기본값 × 2 + 실적 합) ÷ (2 + 건수)")
                 st.dataframe(term_df(calib_table).style.format({"기본값": "{:.3f}", "실적 평균": "{:.3f}", "보정값": "{:.3f}"}),
                              hide_index=True, use_container_width=True)
+        if out and out.get("log_lines"):
+            st.markdown("##### 실행 로그")
+            st.code("\n".join(x.replace("→ 통과", "→ 승인") for x in out["log_lines"]), language=None)
         if out and (out.get("llm_log") or out.get("fallbacks")):
             st.markdown("##### Claude 호출 기록")
             for f_ in out.get("fallbacks", []):
@@ -647,5 +648,3 @@ with st.sidebar:
         st.dataframe(data.share, use_container_width=True)
         if data.channel is not None:
             st.dataframe(data.channel, use_container_width=True)
-    with st.expander("용어 정의", expanded=False):
-        st.dataframe(glossary_df(), hide_index=True, use_container_width=True)

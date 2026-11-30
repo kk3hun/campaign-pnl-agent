@@ -8,7 +8,7 @@ from plotly.subplots import make_subplots
 from config import CATEGORIES
 
 BLUE, RED, GREY, GREEN, AMBER = "#7c83f7", "#f27a86", "#62666d", "#4cb782", "#f2c94c"
-STATUS_COLOR = {"부진": RED, "주의": AMBER, "관찰": "#a6a8ad", "양호": BLUE, "참고(제외)": GREY}
+STATUS_COLOR = {"부진": RED, "주의": "#8a7b45", "관찰": "#4a4d55", "양호": "#3a3d44", "참고(제외)": "#2a2c31"}
 
 
 def _layout(fig, title, h=380):
@@ -43,7 +43,7 @@ def gap_bar(diag):
     fig.add_vline(x=diag.total_avg, line_dash="dash", line_color="#f7f8f8",
                   annotation_text=f"백화점 전체 {diag.total_avg:+.1f}%", annotation_position="bottom right")
     fig.update_xaxes(range=[0, float(t["최근3개월평균"].max()) * 1.4], ticksuffix="%")
-    return _layout(fig, "최근 3개월 평균 증감률 (빨강 부진 · 노랑 주의)", 330)
+    return _layout(fig, "최근 3개월 평균 증감률 (강조: 부진)", 330)
 
 
 def growth_heatmap(data, highlight: str | None = None):
