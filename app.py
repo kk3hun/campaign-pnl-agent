@@ -200,7 +200,7 @@ with st.sidebar:
         s = st.slider("공동판촉 백화점 분담률(s)", 0.0, 1.0, FIN["dept_share"], 0.05,
                       help="할인 차액 중 백화점이 부담하는 비율. 대규모유통업법상 납품업체 부담은 50% 이하")
         adv = st.slider("광고판촉비율 (순매출 대비)", 0.0, 0.08, FIN["adv_rate"], 0.001, format="%.3f",
-                        help=f"광고판촉비 = 순매출 × 비율 + 캠페인 광고비 {FIN['marketing_cost']:g}억(고정, 마케터 에이전트 변경 불가)")
+                        help=f"광고판촉비 = 순매출 × 비율 + 캠페인 광고비 {FIN['marketing_cost']:g}억(고정, 마케팅팀 에이전트 변경 불가)")
         cfee = st.slider("카드수수료율 (카드결제 비중 80%)", 0.0, 0.04, FIN["card_fee"], 0.001, format="%.3f",
                          help="지급수수료 = 순매출 × 카드결제 비중 80% × 카드수수료율")
         inv_ = st.number_input("캠페인 투자비 (억원, 5년 정액상각)", 0.0, 50.0, FIN["invest"], 0.5, help="감가상각비 = 투자비 ÷ 5년 ÷ 12 (월)")
@@ -217,7 +217,7 @@ with st.sidebar:
         has_key = bool(_get_api_key())
         use_llm = st.toggle("LLM 에이전트 사용 (Claude)", value=has_key, disabled=not has_key,
                             help=f"{MODEL}. API 키는 .streamlit/secrets.toml 또는 환경변수 ANTHROPIC_API_KEY")
-        max_rej = st.slider("최대 재제안 횟수", 1, 3, FIN["max_rejections"], help="CFO 에이전트 반려 후 마케터 에이전트가 다시 제안하는 최대 횟수")
+        max_rej = st.slider("최대 재제안 횟수", 1, 3, FIN["max_rejections"], help="재무팀 에이전트 반려 후 마케팅팀 에이전트가 다시 제안하는 최대 횟수")
         st.caption(f"모드: {'Claude ' + MODEL if (has_key and use_llm) else '오프라인 규칙 기반 (API 키 없음)' if not has_key else '오프라인 규칙 기반'}")
     data_box = st.expander("데이터 · 가정값 관리", expanded=False)
     with data_box:
@@ -243,7 +243,7 @@ months_opt = [str(last + i) for i in range(1, 13)]
 with mkt_box:
     with st.expander("마케팅 설정", expanded=False):
         st.caption("목표 · 타깃 — 비우면 AI 판단")
-        goal = st.selectbox("캠페인 목표", MKT_GOALS, help="설정 시 마케터 에이전트가 이 목표 안에서 제안. 진단 원인과 다르면 '진단과의 차이'에 기록")
+        goal = st.selectbox("캠페인 목표", MKT_GOALS, help="설정 시 마케팅팀 에이전트가 이 목표 안에서 제안. 진단 원인과 다르면 '진단과의 차이'에 기록")
         growth = goal == GROWTH_GOAL
         if growth:
             loss_limit = st.number_input("허용 손실 · 상품군별 2개월(억원)", 0.0, 200.0, LOSS_LIMIT_DEFAULT, 1.0,
@@ -267,7 +267,7 @@ with mkt_box:
         channels = st.multiselect("사용할 수 있는 채널", MKT_CHANNELS, default=["알림톡", "앱 푸시"])
         ben_opts = list(BENEFITS) if growth else CORE_BENEFITS     # 마진 인하는 외형 확대 목표에서만
         benefits = st.multiselect("쓸 수 있는 혜택 유형", ben_opts, default=ben_opts, format_func=lambda k: "마진 인하" if k == "마진인하" else k,
-                                  help="마케터 에이전트 제안과 CFO 에이전트 대안 탐색 모두 이 범위 안에서만")
+                                  help="마케팅팀 에이전트 제안과 재무팀 에이전트 대안 탐색 모두 이 범위 안에서만")
         has_share = st.toggle("협력사 협의 분담률 적용", value=False)
         pshare = st.slider("협의 분담률(s)", 0.0, 0.5, 0.3, 0.05, help="이 캠페인에만 공동판촉 백화점 분담률 대신 사용") if has_share else None
         brands = st.text_input("참여 브랜드·연계 MD", "", placeholder="예: 신규 입점 브랜드, 팝업")
@@ -427,7 +427,7 @@ def my_category(cat: str):
         if out:
             ct = next((r_["target"] for r_ in out["results"] if r_["target"]["대상상품군"] == cat), None)
             if ct and ct.get("진단코멘트"):
-                st.markdown(f'<div class="card"><h4>진단 에이전트 코멘트</h4><div class="muted">{E(term(ct["진단코멘트"]))}</div></div>',
+                st.markdown(f'<div class="card"><h4>영업전략팀 에이전트 코멘트</h4><div class="muted">{E(term(ct["진단코멘트"]))}</div></div>',
                             unsafe_allow_html=True)
 
 
@@ -459,7 +459,7 @@ with tabs[0]:
 
       with st.expander("상세"):
           if out:
-              st.markdown(f'<div class="card"><h4>진단 에이전트 코멘트</h4><div class="muted">{E(term(out["diag_summary"]))}'
+              st.markdown(f'<div class="card"><h4>영업전략팀 에이전트 코멘트</h4><div class="muted">{E(term(out["diag_summary"]))}'
                           + "".join(f'<br><br><b>{E(t["대상상품군"])}</b> · 우선순위 점수 {t["우선순위점수"]:.1f} — {E(term(t["진단코멘트"]))}'
                                     for t in (r_["target"] for r_ in out["results"])) + "</div></div>", unsafe_allow_html=True)
           k2 = st.columns(3)
@@ -511,14 +511,14 @@ with tabs[0]:
 # ② 캠페인 — 상품군별 최종안 카드
 with tabs[1]:
     if not out:
-        st.info("‘분석 실행’ 시 마케터 에이전트의 캠페인안과 반려·수정 이력이 나옴")
+        st.info("‘분석 실행’ 시 마케팅팀 에이전트의 캠페인안과 반려·수정 이력이 나옴")
     else:
         n_ok = sum(final_verdict(r) == "통과" for r in out["results"])
         n_rev = sum(final_verdict(r) == "조건부" for r in out["results"])
         n_bb = sum(final_verdict(r) == "예산 내 최선" for r in out["results"])
         lead(f"최종안 {len(out['results'])}개 중 {n_ok}개 승인" + (f", {n_rev}개 조건부 승인(담당자 확인 필요)" if n_rev else "")
              + (f", {n_bb}개 예산 내 최선안(손실 예상)" if n_bb else ""),
-             "1차안이 반려되면 CFO 에이전트가 수정 항목과 권장값을 제시하고, 마케터 에이전트가 재제안함")
+             "1차안이 반려되면 재무팀 에이전트가 수정 항목과 권장값을 제시하고, 마케팅팀 에이전트가 재제안함")
         if not brief_run.is_default():
             st.markdown('<div class="chips">' + "".join(f'<span class="chip">{E(x)}</span>' for x in brief_run.labels()) + "</div>",
                         unsafe_allow_html=True)
@@ -565,7 +565,7 @@ with tabs[1]:
 <div class="muted"><b>{E(benefit_label(c.혜택유형, c.할인율_퍼센트))}</b> · 예상 매출증가율 +{c.예상매출증가율_퍼센트:g}% · 손익분기 매출증가율 {pct(ev['summary']['손익분기증가율'])} · 2개월 증분 영업이익 {won(ev['summary']['증분영업이익_2개월'])}</div>
 <div class="copy">{E(c.문구)}</div>
 {f'<div class="muted" style="margin-top:6px">수정: {E(term(c.수정내역))}</div>' if c.수정내역 else ''}
-<div class="muted" style="margin-top:8px"><b>CFO 에이전트</b> {E(term(x['cfo'].마케터에게))}</div></div>""", unsafe_allow_html=True)
+<div class="muted" style="margin-top:8px"><b>재무팀 에이전트</b> {E(term(x['cfo'].마케터에게))}</div></div>""", unsafe_allow_html=True)
                 c = res["rounds"][-1]["campaign"]
                 p = c.가설페르소나
                 a, b = st.columns(2)
@@ -626,14 +626,14 @@ with tabs[2]:
                     + (f" — 허용 손실 {brief_run.loss_limit:g}억 안에서 외형 최대" if brief_run.growth_mode else ""))
         if brief_run.weeks < 4:
             st.info(f"{brief_run.weeks}주 캠페인 — 예상 매출증가율을 월 기준으로 환산(× {brief_run.weeks}/4)해 입력됨: "
-                    f"마케터 {c.예상매출증가율_퍼센트:g}% → 손익 계산 {ev['campaign']['growth']:.2%}")
+                    f"마케팅팀 {c.예상매출증가율_퍼센트:g}% → 손익 계산 {ev['campaign']['growth']:.2%}")
         k = st.columns(3)
         kpi(k[0], won(v["증분영업이익_2개월"]), "2개월 증분 영업이익", f"캠페인 월 {v['증분영업이익']:+.1f}억")
         kpi(k[1], pct(v["손익분기증가율"]), "손익분기 매출증가율", f"예상 {c.예상매출증가율_퍼센트:g}%")
         kpi(k[2], pct(v["증가율상한"]), "증가율 상한", "3개 상한 중 최솟값")
         st.write("")
-        with st.expander("상세 — CFO 의견 · MD 손익표 · 승인 조건"):
-            st.markdown(f'<div class="card muted"><b>CFO 에이전트</b> {E(term(x["cfo"].판정사유))}<br>{E(term(x["cfo"].마케터에게))}</div>',
+        with st.expander("상세 — 재무팀 의견 · MD 손익표 · 승인 조건"):
+            st.markdown(f'<div class="card muted"><b>재무팀 에이전트</b> {E(term(x["cfo"].판정사유))}<br>{E(term(x["cfo"].마케터에게))}</div>',
                         unsafe_allow_html=True)
             k3 = st.columns(3)
             kpi(k3[0], f"{v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%}", "상품이익률 (총매출 대비)",
@@ -684,7 +684,7 @@ with tabs[2]:
         st.caption(" · ".join(f"{term(a_)} {b_:.1%}" for a_, b_ in sv["상한내역"].items())
                    + f" · 판촉비 {sv['판촉비']:.1f}억" + (f" / 예산 {sv['판촉예산']:g}억" if sv["판촉예산"] is not None else ""))
         if sev["fixes"]:
-            st.warning("CFO 에이전트 권장안 — " + " / ".join(
+            st.warning("재무팀 에이전트 권장안 — " + " / ".join(
                 f"{term(f['칸'])}: {f['현재값'] if isinstance(f['현재값'], str) else pct(f['현재값'])} → "
                 f"{f['권장값'] if isinstance(f['권장값'], str) else pct(f['권장값'])}" for f in sev["fixes"]))
         a_, b_ = st.columns(2)

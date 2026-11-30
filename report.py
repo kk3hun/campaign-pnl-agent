@@ -212,7 +212,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
 {_tbl(chk, badge_cols=('결과',))}
 <p class="note">상품이익률 {v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%} · 손익분기 매출증가율 {pct(v['손익분기증가율'])} · 손익분기 M/G {pct(v['필요MG'])}</p>
 {_margin_adjust_html(ev)}
-<p><b>CFO 의견</b> {E(x['cfo'].판정사유)}<br><b>{'수정 요청' if ev['verdict'] == '반려' else '실행 조건'}</b> {E(x['cfo'].마케터에게)}</p></div>""")
+<p><b>재무팀 의견</b> {E(x['cfo'].판정사유)}<br><b>{'수정 요청' if ev['verdict'] == '반려' else '실행 조건'}</b> {E(x['cfo'].마케터에게)}</p></div>""")
 
     # 4. 인사이트·향후 방향
     hist = pd.DataFrame([{"상품군": x["campaign"].대상상품군, "안": x["round"], "혜택": benefit_label(x['campaign'].혜택유형, x['campaign'].할인율_퍼센트),
@@ -272,7 +272,7 @@ def to_excel_bytes(diag, out: dict, A: Assumptions | None = None, data=None) -> 
                              "증분영업이익(억)": ev["summary"]["증분영업이익"], "상품이익률(전)": ev["summary"]["상품이익률_전"],
                              "상품이익률(후)": ev["summary"]["상품이익률_후"], "손익분기 매출증가율": ev["summary"]["손익분기증가율"],
                              "판정": ev["verdict"], "결론": ev["summary"]["결론"],
-                             "CFO피드백": x["cfo"].마케터에게, "문구": c.문구})
+                             "재무팀 피드백": x["cfo"].마케터에게, "문구": c.문구})
         pd.DataFrame(rows).to_excel(xw, sheet_name="②③캠페인·검증이력", index=False)
         for r in out["results"]:
             ev = r["rounds"][-1]["eval"]

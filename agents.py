@@ -1,9 +1,9 @@
 """세 에이전트와 반려 루프.
 
-    ① 진단 에이전트   : diagnosis.py 계산 결과 → 진단 코멘트(2~3줄)
-    ② 마케터 에이전트 : 진단 결과(+반려 피드백) → STP·가설 페르소나·캠페인안·문구
+    ① 영업전략팀 에이전트   : diagnosis.py 계산 결과 → 진단 코멘트(2~3줄)
+    ② 마케팅팀 에이전트 : 진단 결과(+반려 피드백) → STP·가설 페르소나·캠페인안·문구
                         Claude 모드에서는 손익 엔진을 '도구'로 직접 돌려 보고(simulate_campaign) 가장 나은 안을 제출(submit_campaign)
-    ③ CFO 에이전트    : finance.py 캠페인 전후 손익 비교 → 통과/반려 사유 문장
+    ③ 재무팀 에이전트    : finance.py 캠페인 전후 손익 비교 → 통과/반려 사유 문장
                         (판정은 코드가 다시 계산. AI가 숫자를 바꾸거나 판정을 뒤집을 수 없음)
 
 입력 규칙(마케터가 숫자로 통과를 만들어 내지 못하게 코드에서 강제):
@@ -76,7 +76,7 @@ class Campaign(BaseModel):
     기간: str
     채널: str
     문구: str = Field(description="알림톡·앱 푸시 문구, 90자 이내, 백화점다운 톤")
-    수정내역: str = Field(default="", description="재제안이면 CFO 피드백을 어떻게 반영했는지")
+    수정내역: str = Field(default="", description="재제안이면 재무팀 피드백을 어떻게 반영했는지")
     진단과의차이: str = Field(default="", description="담당자 목표가 진단 원인과 다를 때 한 문장. 같으면 빈칸")
     기간_주: float = Field(default=0, description="캠페인 기간(주, 1~4, 하루 = 1/7). 0이면 마케팅 설정의 기간. 예산에 맞추려면 줄일 수 있음")
 
@@ -150,7 +150,7 @@ class LLM:
         ]
         messages = [{"role": "user", "content": user}]
         for turn in range(max_turns):
-            resp = self._with_retry(f"마케터(도구 {turn + 1})", lambda: self.client.messages.create(
+            resp = self._with_retry(f"마케팅팀(도구 {turn + 1})", lambda: self.client.messages.create(
                 model=self.model, max_tokens=8000, system=system, tools=tools, messages=messages,
                 output_config={"effort": EFFORT}))
             messages.append({"role": "assistant", "content": resp.content})
@@ -174,10 +174,10 @@ class LLM:
                 messages.append({"role": "user", "content": "submit_campaign 도구로 최종안을 제출해."})
             else:
                 messages.append({"role": "user", "content": results})
-        raise RuntimeError("마케터가 최종안을 제출하지 않음")
+        raise RuntimeError("마케팅팀이 최종안을 제출하지 않음")
 
 
-SYS_DIAG = """너는 {company} 재무팀의 매출 진단 담당이다.
+SYS_DIAG = """너는 {company} 영업전략팀의 매출 진단 담당이다.
 코드가 계산한 진단표를 읽고 상품군별 진단 코멘트를 2~3문장으로 쓴다.
 - 숫자는 입력에 있는 값만 인용하고 새 숫자를 만들지 않는다.
 - 부진은 '전체 대비 격차 ÷ 상대변동성(z) ≥ 1'로 판정됐다. z와 우선순위 점수를 근거로 쓴다.
@@ -185,7 +185,7 @@ SYS_DIAG = """너는 {company} 재무팀의 매출 진단 담당이다.
 - 한국어 개조식(~함)으로 짧게.
 - 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
-SYS_MKT = """너는 {company} 마케터다. 멤버십 포인트는 {point}. 진단 결과를 받아 STP·가설 페르소나·캠페인안·알림 문구를 만든다.
+SYS_MKT = """너는 {company} 마케팅팀 담당자다. 멤버십 포인트는 {point}. 진단 결과를 받아 STP·가설 페르소나·캠페인안·알림 문구를 만든다.
 규칙:
 - 세분화 축: 연령대, 고객 등급(우수·일반), 방문 목적(선물·자기소비·생필품), 구매 빈도.
 - 페르소나 항목: 이름, 나이, 직업, 쇼핑 습관, 이 상품군을 안 사는 이유, 반응할 혜택. 고객 데이터가 없으므로 상품군 특성 기반 '가설'이다.
@@ -196,7 +196,7 @@ SYS_MKT = """너는 {company} 마케터다. 멤버십 포인트는 {point}. 진�
 - 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
 - 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중한 톤.
 - 제출 전에 simulate_campaign으로 2~3개 안을 비교하고, 2개월 증분 영업이익이 가장 크면서 통과하는 안을 submit_campaign으로 제출한다.
-- CFO 피드백이 있으면 '고칠 칸'을 반영하고 수정내역에 적는다.
+- 재무팀 피드백이 있으면 '고칠 칸'을 반영하고 수정내역에 적는다.
 - '마케팅 설정(담당자 입력, 반드시 지킴)'이 있으면 목표·타깃·채널·혜택 범위·시즌을 벗어나지 않는다. 채널과 혜택 유형은 허용 목록 안에서만 고른다.
 - 담당자 목표와 진단 원인이 다르면(예: 진단은 구매단가 문제, 목표는 신규 고객 유입) 담당자 목표를 따르고, 수정내역이 아닌 '진단과의차이'에 한 문장으로 적는다.
 - 캠페인과제가 '추가 신장'이면 '살리기', '회복' 같은 부진 회복 표현을 쓰지 않는다.
@@ -204,11 +204,11 @@ SYS_MKT = """너는 {company} 마케터다. 멤버십 포인트는 {point}. 진�
 - 예상 증가율은 캠페인 기간과 상관없이 '캠페인이 있는 달 전체' 기준으로 낸다.
 - 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
-SYS_CFO = """너는 {company} 재무팀 CFO 검토 담당이다.
+SYS_CFO = """너는 {company} 재무팀 손익 검토 담당이다.
 손익 엔진이 MD 손익 기준으로 만든 '캠페인 전후 손익 비교표'와 2개월 보정(다음 달 앞당김·타 상품군 잠식), 흑자 확률을 읽고 판정 사유를 쓴다.
 - 판정(통과/반려)은 엔진이 이미 정했다(2개월 증분 영업이익 ≥ 0, 예상 증가율 ≤ 세 상한). 뒤집지 않는다.
 - 숫자는 입력값만 인용한다. 무엇 때문에 영업이익이 늘거나 줄었는지를 2~3문장으로.
-- 반려면 '고칠 칸, 현재값 → 권장값, 이유'를 마케터가 바로 고칠 수 있게 쓴다.
+- 반려면 '고칠 칸, 현재값 → 권장값, 이유'를 마케팅팀이 바로 고칠 수 있게 쓴다.
 - 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
 
@@ -523,9 +523,9 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             prompt += ("\n\n마케팅 설정(담당자 입력, 반드시 지킴):\n" + json.dumps(brief.to_prompt(), ensure_ascii=False, default=str) +
                        f"\n선정방식: {t.get('선정방식', '자동(부진)')} · 상태: {t.get('상태', '부진')} · 캠페인과제: {t.get('캠페인과제', '부진 회복')}")
             if prev is not None:
-                prompt += ("\n\n직전 캠페인안:\n" + prev.model_dump_json() + "\n\nCFO 반려 피드백(고칠 칸):\n" +
+                prompt += ("\n\n직전 캠페인안:\n" + prev.model_dump_json() + "\n\n재무팀 반려 피드백(고칠 칸):\n" +
                            json.dumps(fixes, ensure_ascii=False, default=str) + "\n\n피드백을 반영해 다시 작성해.")
-            camp = try_llm(f"② 마케터 {t['대상상품군']} {rnd + 1}안",
+            camp = try_llm(f"② 마케팅팀 {t['대상상품군']} {rnd + 1}안",
                            lambda: llm.propose_with_tools(sys_mkt, prompt, simulate, allowed=allowed),
                            lambda: offline_marketer(t, prev, fixes, company, brief))
             camp.대상상품군 = t["대상상품군"]
@@ -548,8 +548,8 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             camp, _ = enforce_rules(camp, prev, A, brief)
             # ③ 엔진 계산(판정은 코드) → CFO 문장
             ev = evaluate(to_input(camp, brief.weeks), A, vol, allowed=allowed)
-            cfo = try_llm(f"③ CFO {t['대상상품군']} {rnd + 1}안",
-                          lambda: llm.ask("③ CFO", sys_cfo, "검증 결과(JSON):\n" + json.dumps(summarize_for_llm(ev), ensure_ascii=False, default=str),
+            cfo = try_llm(f"③ 재무팀 {t['대상상품군']} {rnd + 1}안",
+                          lambda: llm.ask("③ 재무팀", sys_cfo, "검증 결과(JSON):\n" + json.dumps(summarize_for_llm(ev), ensure_ascii=False, default=str),
                                           CFOOutput),
                           lambda: offline_cfo(ev))
             rounds.append({"round": rnd + 1, "campaign": camp, "eval": ev, "cfo": cfo})

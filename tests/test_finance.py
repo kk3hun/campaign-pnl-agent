@@ -202,7 +202,7 @@ def test_mock_llm_full_loop_with_tools_and_rules():
         c = r["rounds"][-1]["campaign"]
         assert c.마케팅비용_억원 == A.marketing_cost and c.할인율_퍼센트 == 0.0 and len(c.문구) <= 90
         assert r["rounds"][-1]["eval"]["verdict"] == "통과"
-    assert any(x["단계"].startswith("마케터(도구") for x in out["llm_log"])
+    assert any(x["단계"].startswith("마케팅팀(도구") for x in out["llm_log"])
 
 
 def test_mock_llm_failure_falls_back():

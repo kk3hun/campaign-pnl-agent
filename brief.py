@@ -1,5 +1,5 @@
 """마케팅 설정(담당자 입력). 기본값이면 기존 동작과 완전히 같음.
-마케터 에이전트(②)는 이 범위 안에서만 제안하고, CFO 대안 탐색(③)도 허용 혜택 안에서만 찾음."""
+마케팅팀 에이전트(②)는 이 범위 안에서만 제안하고, 재무팀 대안 탐색(③)도 허용 혜택 안에서만 찾음."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
