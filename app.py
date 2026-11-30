@@ -43,8 +43,8 @@ from config import (BENEFITS, CATEGORIES, COMPANIES, DEFAULT_COMPANY, EXCLUDE_FR
                     MKT_CHANNELS, MKT_GENDERS, MKT_GOALS, MKT_GRADES, MKT_SEASONS, MKT_WEEKS, MODEL)
 from data_loader import load_excel
 from diagnosis import fmt_growth, pc_status, purchase_status, run_diagnosis
-from finance import (Assumptions, CampaignInput, assumption_register, evaluate, growth_caps, op_breakeven, op_delta2, promo_spend,
-                     tornado, within_budget)
+from finance import (Assumptions, CampaignInput, assumption_register, evaluate, growth_caps, op_breakeven, op_delta2, period_label,
+                     promo_spend, tornado, within_budget)
 import calibration
 import hashlib
 from wording import benefit_label, glossary_df, term, term_df
@@ -143,7 +143,7 @@ hr{border-color:var(--line) !important}
 iframe{border-radius:12px}
 </style>""", unsafe_allow_html=True)
 
-BADGE = {"통과": "ok", "반려": "no", "정상": "ok", "확인 필요": "no", "조건부": "cond"}
+BADGE = {"통과": "ok", "반려": "no", "정상": "ok", "확인 필요": "no", "조건부": "cond", "예산 내 최선": "cond", "보류": "cond"}
 
 
 def mode_badge(t):
@@ -152,8 +152,14 @@ def mode_badge(t):
 
 
 def final_verdict(res):
-    """허용 범위 밖 대안만 있는 경우는 '조건부'(담당자 확인 필요)."""
-    return "조건부" if res.get("needs_review") else res["rounds"][-1]["eval"]["verdict"]
+    """허용 범위 밖 대안만 있는 경우는 '조건부'(담당자 확인 필요), 예산 안 최선안(손실)은 '예산 내 최선'."""
+    if res.get("needs_review"):
+        return "조건부"
+    if res.get("budget_best"):
+        return "예산 내 최선"
+    if res.get("budget_hold"):
+        return "보류"
+    return res["rounds"][-1]["eval"]["verdict"]
 
 
 def badge(t):
@@ -269,7 +275,7 @@ brief = MarketingBrief(goal=goal, target_growth=tgrow, ages=ages, grades=grades,
                        channels=channels or ["알림톡", "앱 푸시"], allowed_benefits=benefits or list(BENEFITS),
                        partner_share=pshare, brands=brands, must_words=must, banned_words=banned, ad_budget=ad,
                        promo_budget=pbudget)
-need_focus = pick_mode == "내 담당 상품군 지정" and not focus
+need_focus = pick_mode == "담당 상품군 지정" and not focus
 diag = run_diagnosis(data, focus=focus or None)
 A = Assumptions(**A_base, shares=dict(zip(diag.table["상품군"], diag.table["최근월비중"])))
 calib_table = None
@@ -491,7 +497,9 @@ with tabs[1]:
     else:
         n_ok = sum(final_verdict(r) == "통과" for r in out["results"])
         n_rev = sum(final_verdict(r) == "조건부" for r in out["results"])
-        lead(f"최종안 {len(out['results'])}개 중 {n_ok}개 승인" + (f", {n_rev}개 조건부 승인(담당자 확인 필요)" if n_rev else ""),
+        n_bb = sum(final_verdict(r) == "예산 내 최선" for r in out["results"])
+        lead(f"최종안 {len(out['results'])}개 중 {n_ok}개 승인" + (f", {n_rev}개 조건부 승인(담당자 확인 필요)" if n_rev else "")
+             + (f", {n_bb}개 예산 내 최선안(손실 예상)" if n_bb else ""),
              "1차안이 반려되면 CFO 에이전트가 수정 항목과 권장값을 제시하고, 마케터 에이전트가 재제안함")
         if not brief_run.is_default():
             st.markdown('<div class="chips">' + "".join(f'<span class="chip">{E(x)}</span>' for x in brief_run.labels()) + "</div>",
@@ -505,14 +513,14 @@ with tabs[1]:
         for col, res in zip(cols, out["results"]):
             x = res["rounds"][-1]
             c, ev = x["campaign"], x["eval"]
-            ben = benefit_label(c.혜택유형, c.할인율_퍼센트) + (f" · {c.기간_주}주" if c.기간_주 and c.기간_주 != 4 else "")
+            ben = benefit_label(c.혜택유형, c.할인율_퍼센트) + (f" · {period_label(c.기간_주)}" if period_label(c.기간_주 or 4) else "")
             tgap = (f" · 목표 대비 {ev['campaign']['growth'] * 100 - brief_run.target_growth:+.1f}%p"
                     if brief_run.target_growth else "")
             col.markdown(f"""<div class="card"><div class="muted">{E(res['target']['대상상품군'])} · {len(res['rounds'])}안째 · {mode_badge(res['target'])}</div>
 <h4 style="margin-top:4px">{E(c.캠페인명)}</h4>
 <div class="muted">{E(ben)} · 2개월 {won(ev['summary']['증분영업이익_2개월'])}{tgap} · {badge(final_verdict(res))}</div>
 {f'<div class="muted" style="margin-top:6px">진단과의 차이 · {E(c.진단과의차이)}</div>' if c.진단과의차이 else ''}
-{f'<div class="muted" style="margin-top:6px;color:{"#f2c94c" if res.get("needs_review") else "#f27a86"}">{E(res["conclusion"])}</div>' if not res.get("passed") else ''}
+{f'<div class="muted" style="margin-top:6px;color:{"#f2c94c" if (res.get("needs_review") or res.get("budget_best") or res.get("budget_hold")) else "#f27a86"}">{E(res["conclusion"])}</div>' if not res.get("passed") else ''}
 <div class="copy">{E(c.문구)}</div></div>""", unsafe_allow_html=True)
         for res in out["results"]:
             t = res["target"]
@@ -575,7 +583,7 @@ with tabs[2]:
         st.markdown(f'<div class="lead">{badge(vd)}&nbsp; 흑자 확률 {v["흑자확률"]:.0%}'
                     f' <span class="m">— {E(pick)} {x["round"]}안, {E(benefit_label(c.혜택유형, c.할인율_퍼센트))} · {mode_badge(res["target"])}</span></div>',
                     unsafe_allow_html=True)
-        if vd == "조건부":
+        if vd in ("조건부", "예산 내 최선", "보류"):
             st.warning(res["conclusion"])
         if brief_run.weeks < 4:
             st.info(f"{brief_run.weeks}주 캠페인 — 예상 매출증가율을 월 기준으로 환산(× {brief_run.weeks}/4)해 입력됨: "

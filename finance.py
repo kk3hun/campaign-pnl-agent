@@ -110,12 +110,12 @@ class CampaignInput:
     discount: float         # 명목 할인율·혜택 비율 (0.10 = 10%), 체험행사는 0
     growth: float           # 예상 증가율: 정상가 환산 판매량 기준 (0.15 = 15%)
     marketing_cost: float   # 캠페인 광고비(억원) — 하한은 FIN 기본값
-    weeks: int = 4          # 캠페인 기간(주). growth는 '월 환산' 증가율, 혜택 비용은 캠페인 기간 매출에만 붙음
+    weeks: float = 4        # 캠페인 기간(주, 1일 = 1/7주까지). growth는 '월 환산' 증가율, 혜택 비용은 캠페인 기간 매출에만 붙음
 
     @property
     def frac(self) -> float:
         """한 달 중 캠페인이 진행되는 비율 (4주 = 1)."""
-        return min(max(int(self.weeks or 4), 1), 4) / 4
+        return min(max(float(self.weeks or 4), 1 / 7), 4) / 4
 
     @property
     def treatment(self):
@@ -355,10 +355,19 @@ def tornado(camp: CampaignInput, A: Assumptions) -> pd.DataFrame:
 
 
 # ── 반려 시 권장안: 통과하는 대안 탐색 ─────────────────────────────
-def _weeks_options(camp: CampaignInput, A: Assumptions) -> list[int]:
+def _weeks_options(camp: CampaignInput, A: Assumptions) -> list[float]:
     """예산이 있으면 현재 기간부터 1주까지 줄여 가며 탐색(예산 최우선), 없으면 현재 기간만."""
-    w0 = min(max(int(camp.weeks or 4), 1), 4)
-    return list(range(w0, 0, -1)) if A.promo_budget is not None else [w0]
+    w0 = min(max(float(camp.weeks or 4), 1 / 7), 4)
+    return [w for w in range(int(w0), 0, -1)] if A.promo_budget is not None and w0 >= 1 else [w0]
+
+
+def period_label(weeks: float) -> str:
+    """캠페인 기간 표시: 4주는 생략, 정수 주는 'n주', 그 밖은 'n일 한정'."""
+    if weeks is None or abs(weeks - 4) < 1e-9:
+        return ""
+    if abs(weeks - round(weeks)) < 1e-9:
+        return f"{int(round(weeks))}주"
+    return f"{max(int(round(weeks * 7)), 1)}일 한정"
 
 
 def _candidates(camp: CampaignInput, A: Assumptions, rel_volatility, types: list[str], need_profit: bool, need_budget: bool) -> list[dict]:
@@ -367,22 +376,36 @@ def _candidates(camp: CampaignInput, A: Assumptions, rel_volatility, types: list
     c = max(camp.marketing_cost, A.marketing_cost)
     grid = np.round(np.arange(A.discount_min, A.discount_max + 1e-9, 0.005), 4)
     out = []
-    for w in _weeks_options(camp, A):
+
+    def add(bt, d, w, cap, gp):
         fr = w / 4
-        for bt in types:
-            for d in ([0.0] if BENEFITS[bt]["처리"] == "투자형" else grid):
-                cap = min(growth_caps(bt, d, rel_volatility, A).values())
-                gp = round(cap * A.safety_buffer, 4)          # 캠페인 기간 증가율(상한 × 90%)
-                if gp <= 0:
-                    continue
-                p = float(op_delta2(B, gp * fr, m, d, c, A, bt, om, f=fr))
-                spend = promo_spend(B, gp * fr, m, d, c, A, bt, fr)["합계"]
-                if need_profit and p < 0:
-                    continue
-                if need_budget and not within_budget(spend, A):
-                    continue
-                out.append({"혜택유형": bt, "할인율": float(d), "증가율": gp, "상한": cap, "기간": w, "영업이익_2개월": p,
-                            "판촉비": spend, "손익분기": op_breakeven(B, m, d, c, A, bt, om, fr)})
+        p = float(op_delta2(B, gp * fr, m, d, c, A, bt, om, f=fr))
+        spend = promo_spend(B, gp * fr, m, d, c, A, bt, fr)["합계"]
+        if need_profit and p < 0:
+            return
+        if need_budget and not within_budget(spend, A):
+            return
+        out.append({"혜택유형": bt, "할인율": float(d), "증가율": gp, "상한": cap, "기간": w, "영업이익_2개월": p,
+                    "판촉비": spend, "손익분기": op_breakeven(B, m, d, c, A, bt, om, fr)})
+
+    for bt in types:
+        for d in ([0.0] if BENEFITS[bt]["처리"] == "투자형" else grid):
+            cap = min(growth_caps(bt, d, rel_volatility, A).values())
+            gp = round(cap * A.safety_buffer, 4)              # 캠페인 기간 증가율(상한 × 90%)
+            if gp <= 0:
+                continue
+            for w in _weeks_options(camp, A):
+                add(bt, d, w, cap, gp)
+            # 예산이 빠듯하면: 예산에 딱 맞춘 한정 운영(며칠·선착순) — 판촉비는 기간에 정비례 + 고정비(광고비·투자비)
+            if A.promo_budget is not None and BENEFITS[bt]["처리"] != "투자형":
+                fixed = promo_spend(B, 0.0, m, d, c, A, bt, 0.0)["합계"]
+                per = promo_spend(B, gp, m, d, c, A, bt, 1.0)["합계"] - fixed
+                if per > 0:
+                    w_fit = 4 * (A.promo_budget - fixed) / per
+                    w_fit = math.floor(w_fit * 7) / 7                 # 일 단위로 내림
+                    w_max = min(_weeks_options(camp, A)) if _weeks_options(camp, A) else 4
+                    if 1 / 7 - 1e-9 <= w_fit < w_max - 1e-9:
+                        add(bt, d, w_fit, cap, gp)
     return out
 
 
@@ -404,7 +427,8 @@ def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None, a
 
 def _alt_label(alt: dict) -> str:
     base = f"{alt['혜택유형']}(할인 없음)" if BENEFITS[alt["혜택유형"]]["처리"] == "투자형" else f"{alt['혜택유형']} {alt['할인율']:.1%}"
-    return base + (f" {alt['기간']}주" if alt.get("기간", 4) != 4 else "")
+    pl = period_label(alt.get("기간", 4))
+    return base + (f" {pl}" if pl else "")
 
 
 def least_loss(camp: CampaignInput, A: Assumptions, rel_volatility=None, allowed: list[str] | None = None,
@@ -447,6 +471,12 @@ def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, al
                 why += " 상한까지 팔려도 본전 불가 → 이번 예산으로는 보류하고 시기·대상 변경 또는 다른 상품군 검토 권장."
         else:
             allc = _candidates(camp, A, rel_volatility, list(allowed or BENEFITS), need_profit=False, need_budget=False)
+            B_, m_ = A.base_for(camp.category), A.margins.get(camp.category, 0.2)
+            for x in allc:                   # 하루(1/7주)만 해도 드는 판촉비 — 실제 최소 금액
+                if BENEFITS[x["혜택유형"]]["처리"] != "투자형":
+                    x["판촉비"] = promo_spend(B_, x["증가율"] / 28, m_, x["할인율"], max(camp.marketing_cost, A.marketing_cost),
+                                            A, x["혜택유형"], 1 / 28)["합계"]
+                    x["기간"] = 1 / 7
             mn = min(allc, key=lambda x: x["판촉비"]) if allc else None
             why = (f"{bud} 안에서는 실행 가능한 안이 없음. 가장 적게 드는 안({_alt_label(mn)})도 판촉비 {mn['판촉비']:.1f}억 필요."
                    if mn else f"{bud} 안에서는 실행 가능한 안이 없음.")
@@ -471,9 +501,9 @@ def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, al
                               + f" 안에서 승인 가능한 안이 없음. {alt['혜택유형']}({BENEFITS[alt['혜택유형']]['설명']})로 전환"})
     if abs(alt["할인율"] - camp.discount) > 1e-9:
         fixes.append({"칸": "할인율·혜택 비율", "현재값": camp.discount, "권장값": alt["할인율"], "이유": why})
-    if alt.get("기간", camp.weeks) != camp.weeks:
-        fixes.append({"칸": "캠페인 기간", "현재값": f"{camp.weeks}주", "권장값": alt["기간"],
-                      "이유": f"판촉 예산 안에 맞추려면 기간을 {alt['기간']}주로 단축 (혜택 비용은 캠페인 기간 매출에만 발생)"})
+    if abs(alt.get("기간", camp.weeks) - camp.weeks) > 1e-9:
+        fixes.append({"칸": "캠페인 기간", "현재값": f"{camp.weeks:g}주", "권장값": alt["기간"],
+                      "이유": f"판촉 예산 안에 맞추려면 기간을 {period_label(alt['기간']) or '4주'}로 단축 (혜택 비용은 캠페인 기간 매출에만 발생)"})
     if abs(alt["증가율"] - gp_now) > 1e-9:
         fixes.append({"칸": "예상 매출 증가율", "현재값": gp_now, "권장값": alt["증가율"],
                       "이유": "반응계수·상품군 변동성으로 정한 상한의 90%로 보수 조정 (캠페인 기간 기준)"})

@@ -375,22 +375,31 @@ def test_experience_label_has_no_zero_percent():
 
 # ── 조건 안에 승인안이 없을 때도 CFO가 무엇을 바꿀지 제시 ──
 def test_budget_first_gives_best_plan_within_budget():
-    """예산 최우선: 예산 안 승인안이 없으면 예산을 늘리라고 하지 않고, 예산 안 최선안을 제시하고 보류."""
-    out, _, _ = _run(focus=["여성캐주얼"], promo_budget=10.0)
-    r = out["results"][0]
-    fx = r["rounds"][-1]["eval"]["fixes"]
-    assert not r["passed"] and not r["needs_review"] and "캠페인 보류" in r["conclusion"]
-    assert all("판촉 예산" not in f["칸"] for f in fx)               # 예산 증액을 '조건'으로 내걸지 않음
-    best = fx[0].get("예산내최선안")
-    if best is not None:
-        assert best["판촉비"] <= 10.0 + 1e-9 and "예산 안 최선안" in r["conclusion"]
+    """예산 최우선: 예산 안 승인안이 없으면 반려로 끝내지 않고, 예산 안 최선안을 최종안으로 만들어 결과를 보여 줌."""
+    for bud in (10.0, 5.0):
+        out, _, _ = _run(focus=["여성캐주얼"], promo_budget=bud)
+        r = out["results"][0]
+        last = r["rounds"][-1]
+        assert not r["needs_review"]
+        assert r["passed"] or r["budget_best"], (bud, r["conclusion"])
+        assert last["eval"]["summary"]["판촉비"] <= bud + 1e-9               # 최종안은 반드시 예산 안
+        assert all("판촉 예산" not in f["칸"] for f in last["eval"]["fixes"])  # 예산 증액을 조건으로 내걸지 않음
+        if r["budget_best"]:
+            assert "최선안" in r["conclusion"] and "2개월" in r["conclusion"]
+
+
+def test_budget_fit_limited_run_label():
+    from finance import period_label
+    assert period_label(4) == "" and period_label(2) == "2주" and period_label(3 / 7) == "3일 한정"
 
 
 def test_no_feasible_plan_reports_minimum_spend():
     out, _, _ = _run(focus=["잡화"], allowed_benefits=["에누리쿠폰"], promo_budget=1.0)
     r = out["results"][0]
     reason = r["rounds"][-1]["eval"]["fixes"][0]["이유"]
-    assert "캠페인 보류" in r["conclusion"] and "판촉비" in reason and "필요" in reason
+    assert "판촉비" in reason and "필요" in reason
+    # 하루만 해도 예산 초과 → 예산 안 최선은 '이번엔 집행하지 않음'으로 명시
+    assert r["budget_hold"] and "집행하지 않음" in r["conclusion"] and "필요" in r["conclusion"]
 
 
 def test_short_campaign_costs_only_campaign_period():
