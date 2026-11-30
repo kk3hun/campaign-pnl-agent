@@ -147,7 +147,7 @@ RED_TXT, GREEN_TXT, ROW_BG = "color:#f27a86", "color:#4cb782", "background-color
 with st.sidebar:
     st.markdown("### 실행 설정")
     company = st.selectbox("대상 백화점", list(COMPANIES), index=list(COMPANIES).index(DEFAULT_COMPANY),
-                           help="진단 데이터는 3사 합계로 같고, 캠페인 문구·리포트가 이 회사 기준으로 작성됨")
+                           help="진단 데이터는 3사 합계로 동일. 멤버십 포인트 등 회사별 설정과 캠페인 문구·보고서가 선택한 백화점 기준으로 작성됨")
     team = st.text_input("작성 부서", "(작성 부서)", help="결과 보고서 작성자 칸에 표시")
     has_key = bool(_get_api_key())
     use_llm = st.toggle("LLM 에이전트 사용 (Claude)", value=has_key, disabled=not has_key,

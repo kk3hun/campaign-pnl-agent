@@ -13,6 +13,7 @@ import pandas as pd
 import report_charts as rc
 import calibration
 from diagnosis import fmt_growth, pc_status, purchase_status, trend_change
+from config import DEFAULT_COMPANY
 from wording import LABELS, glossary_df, term
 from finance import Assumptions, assumption_register
 
@@ -125,7 +126,7 @@ def _margin_adjust_html(ev):
 
 def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumptions | None = None) -> str:
     A = A or Assumptions()
-    company = out.get("company", "롯데백화점")
+    company = out.get("company", DEFAULT_COMPANY)
     results = out["results"]
     finals = [r["rounds"][-1] for r in results]
     total_rounds = sum(len(r["rounds"]) for r in results)
