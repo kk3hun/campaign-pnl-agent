@@ -99,7 +99,7 @@ def profit_waterfall(ev):
 def round_compare(rounds):
     names = [f"{r['round']}안" for r in rounds]
     fig = go.Figure()
-    fig.add_trace(go.Bar(x=names, y=[r["eval"]["campaign"]["growth"] * 100 for r in rounds], name="예상 매출증가율", marker_color=BLUE))
+    fig.add_trace(go.Bar(x=names, y=[r["eval"]["summary"]["기간증가율"] * 100 for r in rounds], name="예상 매출증가율", marker_color=BLUE))
     fig.add_trace(go.Bar(x=names, y=[min(r["eval"]["summary"]["손익분기증가율"], 1.0) * 100 for r in rounds], name="손익분기 매출증가율",
                          marker_color=RED))
     fig.update_yaxes(title="%")

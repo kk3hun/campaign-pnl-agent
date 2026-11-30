@@ -151,8 +151,11 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
         mode_txt = ("담당자 지정 — " + ", ".join(focus)) if focus else "AI 자동 선정(부진 상품군)"
         tasks = " · ".join(f"{t['대상상품군']} {t.get('상태', '')}/{t.get('캠페인과제', '')}" for t in diag.targets)
         chips = " · ".join(E(x) for x in bf.labels()) or "기본값"
+        bp = out.get("budget_plan")
+        bud = (f"<br><b>판촉 예산 배분</b> 전체 {bp['전체']:g}억 중 승인안 사용 {bp['사용']:.1f}억 · "
+               + " · ".join(f"{E(k)} {v:.1f}억" for k, v in bp["배정"].items())) if bp else ""
         P.append(f"""<section class="summary"><b>분석 대상·선정방식</b> {E(mode_txt)} <span class="note">({E(tasks)})</span><br>
-<b>마케팅 설정</b> {chips}</section>""")
+<b>마케팅 설정</b> {chips}{bud}</section>""")
 
     # 요약
     items = "".join(

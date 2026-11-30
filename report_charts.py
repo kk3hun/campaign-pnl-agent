@@ -52,7 +52,7 @@ def rounds_chart(results, w=7.4, h=2.9):
     for ax, r in zip(axes[0], results):
         rounds = r["rounds"]
         x = np.arange(len(rounds))
-        g = [rr["eval"]["campaign"]["growth"] * 100 for rr in rounds]
+        g = [rr["eval"]["summary"]["기간증가율"] * 100 for rr in rounds]
         gs = [min(rr["eval"]["summary"]["손익분기증가율"], 0.6) * 100 for rr in rounds]
         ax.bar(x - 0.19, g, 0.38, color=BLUE, label="예상 증가율")
         ax.bar(x + 0.19, gs, 0.38, color=RED, label="손익분기 매출증가율")

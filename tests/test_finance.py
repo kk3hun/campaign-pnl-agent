@@ -373,6 +373,76 @@ def test_experience_label_has_no_zero_percent():
     assert benefit_label("사은행사", 3.0) == "사은행사 3%"
 
 
+# ── 조건 안에 승인안이 없을 때도 CFO가 무엇을 바꿀지 제시 ──
+def test_budget_first_gives_best_plan_within_budget():
+    """예산 최우선: 예산 안 승인안이 없으면 예산을 늘리라고 하지 않고, 예산 안 최선안을 제시하고 보류."""
+    out, _, _ = _run(focus=["여성캐주얼"], promo_budget=10.0)
+    r = out["results"][0]
+    fx = r["rounds"][-1]["eval"]["fixes"]
+    assert not r["passed"] and not r["needs_review"] and "캠페인 보류" in r["conclusion"]
+    assert all("판촉 예산" not in f["칸"] for f in fx)               # 예산 증액을 '조건'으로 내걸지 않음
+    best = fx[0].get("예산내최선안")
+    if best is not None:
+        assert best["판촉비"] <= 10.0 + 1e-9 and "예산 안 최선안" in r["conclusion"]
+
+
+def test_no_feasible_plan_reports_minimum_spend():
+    out, _, _ = _run(focus=["잡화"], allowed_benefits=["에누리쿠폰"], promo_budget=1.0)
+    r = out["results"][0]
+    reason = r["rounds"][-1]["eval"]["fixes"][0]["이유"]
+    assert "캠페인 보류" in r["conclusion"] and "판촉비" in reason and "필요" in reason
+
+
+def test_short_campaign_costs_only_campaign_period():
+    from finance import promo_spend
+    _, _, A, _ = setup()
+    B, m = A.base_for("잡화"), A.margins["잡화"]
+    full = promo_spend(B, 0.0, m, 0.03, A.marketing_cost, A, "사은행사", 1.0)
+    half = promo_spend(B, 0.0, m, 0.03, A.marketing_cost, A, "사은행사", 0.5)
+    assert approx(half["매출차감액"], full["매출차감액"] / 2, 1e-9)       # 2주면 사은품 비용도 절반
+    assert half["캠페인 광고비"] == full["캠페인 광고비"]                     # 광고비는 고정
+
+
+def test_alternatives_respect_budget_and_period():
+    from finance import best_alternative
+    _, _, A0, vol = setup()
+    for bud in (15.0, 25.0, 40.0):
+        A = A0.__class__(**{**A0.__dict__, "promo_budget": bud})
+        camp = CampaignInput("t", "잡화", "공동판촉할인", 0.10, 0.15, A.marketing_cost)
+        alt = best_alternative(camp, A, vol["잡화"])
+        if alt is not None:
+            assert alt["판촉비"] <= bud + 1e-9 and 1 <= alt["기간"] <= 4 and alt["영업이익_2개월"] >= 0
+
+
+def test_least_loss_reports_breakeven_and_cap():
+    from finance import least_loss
+    _, _, A, vol = setup()
+    camp = CampaignInput("t", "여성캐주얼", "에누리쿠폰", 0.10, 0.15, A.marketing_cost)
+    ll = least_loss(camp, A, vol["여성캐주얼"], ["에누리쿠폰", "사은행사"])
+    assert ll is not None and ll["혜택유형"] in ("에누리쿠폰", "사은행사")
+    assert ll["증가율"] <= ll["상한"] + 1e-9 and "손익분기" in ll and "판촉비" in ll
+
+
+# ── 판촉 예산 = 전체 합계 한도 ──
+def test_total_budget_is_shared_across_categories():
+    for bud in (30.0, 70.0, 150.0):
+        out, _, _ = _run(promo_budget=bud)
+        used = sum(r["rounds"][-1]["eval"]["summary"]["판촉비"] for r in out["results"] if r["passed"])
+        assert used <= bud + 1e-9, (bud, used)
+        assert out["budget_plan"]["전체"] == bud and abs(out["budget_plan"]["사용"] - used) < 1e-9
+
+
+def test_total_budget_goes_to_higher_profit_first():
+    from finance import allocate_budget
+    _, dg, A0, vol = setup()
+    A = A0.__class__(**{**A0.__dict__, "promo_budget": 70.0})
+    plan = allocate_budget([(c, vol[c]) for c in ("가정용품", "잡화")], A)
+    assert plan["합계"] <= 70.0 + 1e-9
+    chosen = [x for x in plan["선택"].values() if x]
+    # 둘 다 할 수 없으면 2개월 이익이 더 큰 쪽 하나
+    assert len(chosen) == 1 and chosen[0]["영업이익_2개월"] >= 0
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
