@@ -21,7 +21,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--excel", default=str(ROOT / "data" / "백화점_매출동향_2026-09.xlsx"))
     ap.add_argument("--offline", action="store_true")
-    ap.add_argument("--team", default="(팀명)")
+    ap.add_argument("--team", default="")
     ap.add_argument("--company", default=DEFAULT_COMPANY, choices=list(COMPANIES), help="백화점 A = 롯데백화점 기준")
     ap.add_argument("--focus", default="", help="담당 상품군(쉼표로 구분, 최대 3개). 비우면 AI가 부진 상품군 자동 선정")
     ap.add_argument("--goal", default="AI에게 맡김", choices=MKT_GOALS)

@@ -124,7 +124,7 @@ def _margin_adjust_html(ev):
             f"할인 차액 50% 분담</span>{_tbl(d)}")
 
 
-def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumptions | None = None) -> str:
+def build_html(diag, out: dict, team: str = "", data=None, A: Assumptions | None = None) -> str:
     A = A or Assumptions()
     company = out.get("company", DEFAULT_COMPANY)
     results = out["results"]
@@ -139,7 +139,7 @@ def build_html(diag, out: dict, team: str = "(팀명)", data=None, A: Assumption
 <style>{CSS}</style></head><body><div class="page">
 <header><div class="eyebrow">{E(company)} · 캠페인 손익 검토 · 내부 검토용</div>
 <h1>{E(company)} 상품군 캠페인 손익 검증 보고서</h1>
-<div class="meta"><span>작성 <b>{E(team)}</b></span><span>작성일 <b>{date.today():%Y.%m.%d}</b></span>
+<div class="meta">{"<span>작성 <b>" + E(team) + "</b></span>" if team else ""}<span>작성일 <b>{date.today():%Y.%m.%d}</b></span>
 <span>데이터 <b>산업통상부 주요 유통업체 매출동향(3사 합계)</b></span><span>분석 기간 <b>{E(diag.window_months[0])}~{E(diag.window_months[-1])}</b></span>
 <span>실행 <b>{E(out['mode'])}</b></span></div></header>"""]
 

@@ -374,7 +374,7 @@ def my_category(cat: str):
     z = float(t["부진z"])
     kpi(k[2], f"{z:.2f}", "부진 지수(z)", f"z ≥ 1이면 부진 · σ {t['상대변동성']:.1f}%p")
     st.plotly_chart(charts.focus_lines(data, cat), width="stretch", key=f"fl{cat}")
-    with st.expander("상세"):
+    with st.expander("상세 — 원인 · 매입PC 분해 · 비중 추이 · 지난 캠페인"):
         st.markdown(f'<div class="card muted"><b>{"성장 여지" if t["캠페인과제"] == "추가 신장" else "부진 원인"}</b> '
                     f'{E(t["원인설명"])} — {E(t["원인근거"])}</div>', unsafe_allow_html=True)
         if data.pc is not None and "상품군" in data.pc.columns and (data.pc["상품군"] == cat).any():
@@ -448,7 +448,9 @@ with tabs[0]:
       pc_based = bool(tg) and str(tg[0].get("원인근거", "")).startswith("매입PC")
       causes = sorted({"객단가 ↓" if "단가" in t["원인가설"] or "객단가" in t["원인가설"] else "구매고객수 ↓" for t in tg}) if tg else []
       names_ = " · ".join(t["대상상품군"] for t in tg) if tg else "없음"
-      lead(f"부진 상품군: {E(names_)} — 전체 대비 부진 지수 z ≥ 1",
+      n_weak = int((diag.table["상태"] == "부진").sum())
+      lead((f"부진 상품군 {n_weak}개 중 우선 검토 {len(tg)}개: {E(names_)}" if n_weak > len(tg) else f"부진 상품군: {E(names_)}")
+           + " — 전체 대비 부진 지수 z ≥ 1",
            f"주요 원인: {E(' · '.join(c.replace(' ↓', ' 감소') for c in causes))}" if causes else "")
       k = st.columns(3)
       kpi(k[0], f"{diag.total_avg:+.1f}%", "백화점 전체 · 최근 3개월", f"{diag.window_months[0]} ~ {diag.window_months[-1]}")
@@ -461,7 +463,7 @@ with tabs[0]:
       kpi(k[2], f"{diag.count_avg:+.1f}% / {diag.price_avg:+.1f}%", "구매건수 / 구매단가", "백화점 전체 · 최근 3개월")
       st.plotly_chart(charts.gap_bar(diag), width="stretch")
 
-      with st.expander("상세"):
+      with st.expander("상세 — 에이전트 코멘트 · 업태 추이 · 매입부문·매입PC 표"):
           if out:
               st.markdown(f'<div class="card"><h4>영업전략팀 에이전트 코멘트</h4><div class="muted">{E(term(out["diag_summary"]))}'
                           + "".join(f'<br><br><b>{E(t["대상상품군"])}</b> · 우선순위 점수 {t["우선순위점수"]:.1f} — {E(term(t["진단코멘트"]))}'
@@ -694,7 +696,7 @@ with tabs[3]:
         st.info("‘분석 실행’ 시 검증 보고서 생성")
     else:
         data_run = st.session_state.get("data", data)
-        team = st.text_input("작성 부서", "(작성 부서)", help="검증 보고서 작성자 칸에 표시")
+        team = st.text_input("작성 부서", "", placeholder="예: ○○점 영업전략팀", help="검증 보고서 작성자 칸에 표시. 비우면 표시하지 않음").strip()
         html_doc = term(build_html(diag_run, out, team, data_run, A_run))
         lead("검증 보고서 생성 완료", "HTML · 엑셀 · JSON 내려받기")
         d1, d2, d3 = st.columns(3)
