@@ -68,80 +68,90 @@ SAMPLE = Path(__file__).parent / "data" / "백화점_매출동향_2026-09.xlsx"
 st.set_page_config(page_title="캠페인 손익 사전검증 에이전트", layout="wide", initial_sidebar_state="expanded")
 
 st.markdown("""<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
-:root{--bg:#08090a;--card:#111214;--line:#1f2023;--ink:#f7f8f8;--sub:#a6a8ad;--dim:#62666d;
-  --acc:#7c83f7;--ok:#4cb782;--no:#f27a86;--warn:#f2c94c}
+/* 절제된 흰 바탕 · 먹색 글씨 · 짙은 남색 하나만 강조 · 그림자 없음 */
+:root{--bg:#ffffff;--side:#f7f7f8;--line:#e7e7ea;--line2:#f1f1f3;--ink:#18181b;--sub:#5c5c64;--dim:#9b9ba3;
+  --acc:#23395d;--acc-soft:#eef1f6;--ok:#2f6b4f;--ok-soft:#edf5f0;--no:#a33a3a;--no-soft:#f8eeee;--warn:#8a6418;--warn-soft:#f7f1e4}
 html, body, [class*="css"], .stMarkdown, .stDataFrame, button, input, label, textarea, select, p, li{
-  font-family:Inter,'Pretendard Variable',Pretendard,'Malgun Gothic',sans-serif !important;letter-spacing:-0.01em}
-html, body, .stMarkdown p{font-size:14px}
-.stApp{background:var(--bg);
-  background-image:radial-gradient(ellipse 70% 38% at 50% -8%, rgba(124,131,247,.20), rgba(124,131,247,0) 70%)}
+  font-family:'Pretendard Variable',Pretendard,'Malgun Gothic',sans-serif !important;letter-spacing:-0.01em}
+html, body, .stMarkdown p{font-size:14.5px}
+.stApp{background:var(--bg)}
 [data-testid="stHeader"]{background:transparent}
-.block-container{padding-top:2.6rem;padding-bottom:4rem;max-width:1180px}
+.block-container{padding-top:2.8rem;padding-bottom:5rem;max-width:1120px}
 #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"]{visibility:hidden}
-/* 툴바는 숨겨도 사이드바 다시 열기 버튼(«/»)은 보이게 */
-[data-testid="stExpandSidebarButton"]{visibility:visible !important;color:var(--sub) !important;background:var(--card);border:1px solid var(--line);border-radius:8px}
-[data-testid="stExpandSidebarButton"]:hover{color:var(--ink) !important;border-color:var(--acc)}
+[data-testid="stExpandSidebarButton"]{visibility:visible !important;color:var(--sub) !important;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+[data-testid="stExpandSidebarButton"]:hover{color:var(--ink) !important}
 h1,h2,h3,h4,h5{color:var(--ink) !important;letter-spacing:-0.02em}
+h5{font-size:15px !important;font-weight:600 !important;margin-top:8px}
+:focus-visible{outline:2px solid var(--acc) !important;outline-offset:2px}
 /* 사이드바 */
-[data-testid="stSidebar"]{background:#0b0c0e;border-right:1px solid var(--line)}
-[data-testid="stSidebar"] h3{font-size:11px !important;font-weight:600;color:var(--dim) !important;letter-spacing:.08em;text-transform:uppercase;margin:10px 0 4px}
+[data-testid="stSidebar"]{background:var(--side);border-right:1px solid var(--line)}
+[data-testid="stSidebar"] h3{font-size:12.5px !important;font-weight:600;color:var(--dim) !important;margin:18px 0 6px}
+[data-testid="stSidebar"] [data-testid="stExpander"] details{background:transparent;border:none !important;border-bottom:1px solid var(--line) !important;border-radius:0}
 /* 상단 */
-.hero{padding:6px 0 18px}
-.hero .ey{font-size:11px;color:var(--dim);letter-spacing:.08em;margin-bottom:8px;font-weight:500}
-.hero h1{font-size:34px;font-weight:600;margin:0 0 6px;padding:0;letter-spacing:-0.035em;
-  background:linear-gradient(180deg,#ffffff 0%,#b4b6bc 100%);-webkit-background-clip:text;background-clip:text;color:transparent !important}
+.hero{padding:0 0 4px}
+.hero h1{font-size:30px;font-weight:600;margin:0 0 6px;padding:0;letter-spacing:-0.035em;line-height:1.3}
 .hero p{margin:0;color:var(--sub);font-size:15px}
-.steps{display:flex;align-items:center;gap:10px;margin:4px 0 6px;font-size:13px;color:var(--dim)}
-.steps .s{display:flex;align-items:center;gap:6px}.steps .s.done{color:var(--ink)}
-.steps .d{width:7px;height:7px;border-radius:50%;background:#2a2b2f}.steps .s.done .d{background:var(--acc);box-shadow:0 0 8px rgba(124,131,247,.7)}
-.steps .ar{color:#35373c}
-.cap{color:var(--dim);font-size:12.5px;margin-top:4px}
-/* 탭 */
-.stTabs [data-baseweb="tab-list"]{gap:2px;border-bottom:1px solid var(--line)}
-.stTabs [data-baseweb="tab"]{height:42px;padding:0 14px;font-size:14px;font-weight:500;color:var(--dim);background:transparent}
-.stTabs [data-baseweb="tab"]:hover{color:var(--sub)}
-.stTabs [aria-selected="true"]{color:var(--ink) !important}
-.stTabs [data-baseweb="tab-highlight"]{background:var(--acc) !important;height:2px}
-.stTabs [data-baseweb="tab-border"]{display:none}
-.stTabs [data-baseweb="tab-panel"]{padding-top:22px}
+.cap{color:var(--dim);font-size:12.5px;margin:14px 0 4px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+/* 단계 탭: 진단 → 기획 → 검증 → 보고 순서라 번호를 붙임 */
+[role="tablist"]{counter-reset:step;gap:30px !important;border-bottom:1px solid var(--line);box-shadow:none !important}
+[data-testid="stTab"]{height:52px;padding:0 2px !important;color:var(--dim);background:transparent !important}
+[data-testid="stTab"] p{font-size:15px !important;font-weight:500}
+[data-testid="stTab"]::before{counter-increment:step;content:counter(step);display:inline-flex;align-items:center;justify-content:center;
+  width:20px;height:20px;border-radius:50%;border:1px solid currentColor;font-size:11px;font-weight:600;margin-right:9px;flex-shrink:0}
+[data-testid="stTab"]:hover{color:var(--ink)}
+[data-testid="stTab"][aria-selected="true"]{color:var(--ink) !important}
+[data-testid="stTab"][aria-selected="true"] p{font-weight:600}
+[data-testid="stTab"][aria-selected="true"]::before{background:var(--acc);border-color:var(--acc);color:#fff}
+.react-aria-SelectionIndicator{background:var(--ink) !important;height:2px !important}
+[role="tabpanel"]{padding-top:28px !important}
+/* 탭 안의 상품군 탭은 번호 없이 작게 */
+[role="tabpanel"] [role="tablist"]{gap:22px !important}
+[role="tabpanel"] [data-testid="stTab"]{height:40px}
+[role="tabpanel"] [data-testid="stTab"] p{font-size:14px !important}
+[role="tabpanel"] [data-testid="stTab"]::before{content:none}
+[role="tabpanel"] [role="tabpanel"]{padding-top:20px !important}
 /* 결론 한 줄 */
-.lead{font-size:17px;font-weight:500;color:var(--ink);margin:0 0 16px;line-height:1.55}
-.lead .m{color:var(--sub);font-weight:400}
-/* 카드 */
-.kpi,.card,.verdict{background:var(--card);border:1px solid var(--line);border-radius:12px}
-.kpi{padding:16px 18px;height:100%}
-.kpi .l{font-size:12.5px;color:var(--sub);margin-bottom:8px}
-.kpi .v{font-size:26px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-0.03em;line-height:1.2}
-.kpi .s{font-size:12px;color:var(--dim);margin-top:6px}
-.card{padding:16px 18px;margin-bottom:12px}
-.card h4{margin:0 0 6px;font-size:15px;font-weight:600}
-.muted{color:var(--sub);font-size:13.5px;line-height:1.7}
-.copy{border-top:1px solid var(--line);padding-top:10px;margin-top:10px;font-size:13.5px;color:var(--ink)}
-.verdict{padding:14px 18px;margin:4px 0 14px;font-size:14px;line-height:1.65;color:var(--sub)}
+.lead{font-size:19px;font-weight:500;color:var(--ink);margin:0 0 22px;line-height:1.6;letter-spacing:-0.02em}
+.lead .m{color:var(--sub);font-weight:400;font-size:16px}
+/* 숫자: 상자 없이 위 선 하나 */
+.kpi{padding:14px 2px 6px;height:100%;border-top:1px solid var(--ink)}
+.kpi .l{font-size:13px;color:var(--sub);margin-bottom:10px}
+.kpi .v{font-size:30px;font-weight:300;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-0.03em;line-height:1.2}
+.kpi .s{font-size:12.5px;color:var(--dim);margin-top:8px}
+.card,.verdict{background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.card{padding:20px 22px;margin-bottom:14px}
+.card h4{margin:2px 0 8px;font-size:17px;font-weight:600;line-height:1.45}
+.muted{color:var(--sub);font-size:13.5px;line-height:1.8}
+.muted b{color:var(--ink);font-weight:600}
+.copy{border-top:1px solid var(--line2);padding-top:12px;margin-top:12px;font-size:14px;color:var(--ink);line-height:1.75}
+.verdict{padding:16px 20px;margin:6px 0 16px;font-size:14px;line-height:1.75;color:var(--sub);background:var(--side);border:none}
 .verdict b{color:var(--ink)}
-/* 상태: 점 + 글씨색 */
-.b{font-size:12.5px;font-weight:600;white-space:nowrap}
-.b:before{content:"●";font-size:9px;margin-right:5px;vertical-align:2px}
-.b.ok{color:var(--ok)}.b.no{color:var(--no)}.b.cond{color:var(--warn)}.b.ref{color:var(--dim)}.b.acc{color:var(--acc)}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
-.chip{font-size:12px;color:var(--sub);border:1px solid var(--line);background:var(--card);border-radius:999px;padding:3px 10px}
-.bar{position:relative;height:10px;background:#1a1b1e;border-radius:999px;margin:10px 0 6px}
-.bar span{position:absolute;top:-4px;width:2px;height:18px}
+/* 상태 표시 */
+.b{display:inline-block;font-size:12px;font-weight:600;white-space:nowrap;padding:2px 9px;border-radius:999px;line-height:1.6}
+.b.ok{color:var(--ok);background:var(--ok-soft)}.b.no{color:var(--no);background:var(--no-soft)}
+.b.cond{color:var(--warn);background:var(--warn-soft)}.b.acc{color:var(--acc);background:var(--acc-soft)}
+.b.ref{color:var(--sub);background:var(--line2)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
+.chip{font-size:12.5px;color:var(--sub);background:var(--side);border-radius:999px;padding:4px 12px}
+.bar{position:relative;height:6px;background:var(--line2);border-radius:999px;margin:12px 0 8px}
+.bar span{position:absolute;top:-5px;width:2px;height:16px}
 /* 버튼·입력·표·expander */
-.stButton>button,.stDownloadButton>button{border-radius:8px;height:40px;font-weight:500;border:1px solid var(--line);background:var(--card);color:var(--ink)}
-.stButton>button[kind="primary"]{background:var(--acc);border:1px solid var(--acc);color:#fff}
-.stButton>button[kind="primary"]:hover{background:#8f95f9;border-color:#8f95f9}
-[data-testid="stFileUploaderDropzone"]{background:var(--card);border:1px dashed #2a2b2f;border-radius:10px;padding:6px 14px}
-[data-testid="stDataFrame"]{border:1px solid var(--line);border-radius:10px;overflow:hidden}
-[data-testid="stExpander"] details{background:var(--card);border:1px solid var(--line) !important;border-radius:12px}
-[data-testid="stExpander"] summary{color:var(--sub);font-size:13.5px}
+.stButton>button,.stDownloadButton>button{border-radius:8px;height:42px;font-weight:500;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.stButton>button:hover,.stDownloadButton>button:hover{border-color:var(--ink);color:var(--ink)}
+.stButton>button[kind="primary"]{background:var(--ink);border:1px solid var(--ink);color:#fff}
+.stButton>button[kind="primary"]:hover{background:var(--acc);border-color:var(--acc);color:#fff}
+[data-testid="stFileUploaderDropzone"]{background:var(--bg);border:1px dashed var(--line);border-radius:8px;padding:6px 14px}
+[data-testid="stDataFrame"]{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+[data-testid="stMain"] [data-testid="stExpander"] details{background:var(--bg);border:1px solid var(--line) !important;border-radius:10px}
+[data-testid="stExpander"] summary{color:var(--sub);font-size:14px}
 [data-testid="stExpander"] summary:hover{color:var(--ink)}
-[data-testid="stStatus"] details, [data-testid="stStatusWidget"]{background:var(--card);border:1px solid var(--line) !important;border-radius:12px}
-[data-testid="stAlert"]{background:var(--card);border:1px solid var(--line);border-radius:12px;color:var(--sub)}
+[data-testid="stStatus"] details, [data-testid="stStatusWidget"]{background:var(--bg);border:1px solid var(--line) !important;border-radius:10px}
+[data-testid="stAlert"]{border-radius:8px}
 hr{border-color:var(--line) !important}
-iframe{border-radius:12px}
+iframe{border-radius:8px}
+@media (max-width:760px){.hero h1{font-size:24px}[role="tablist"]{gap:14px !important}.kpi .v{font-size:24px}}
+@media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
 </style>""", unsafe_allow_html=True)
 
 BADGE = {"통과": "ok", "반려": "no", "정상": "ok", "확인 필요": "no", "조건부": "cond", "예산 내 최선": "cond", "조건 내 최선": "cond", "보류": "cond"}
@@ -176,7 +186,7 @@ def lead(text, more=""):
     st.markdown(f'<div class="lead">{text}{f" <span class=m>{more}</span>" if more else ""}</div>', unsafe_allow_html=True)
 
 
-RED_TXT, GREEN_TXT, ROW_BG = "color:#f27a86", "color:#4cb782", "background-color:#16172a"
+RED_TXT, GREEN_TXT, ROW_BG = "color:#a33a3a", "color:#2f6b4f", "background-color:#f4f4f6"
 
 # ── 사이드바 (분석 설정 · 마케팅 설정 · 손익 가정 · 실행 옵션 · 데이터) ─────────────
 with st.sidebar:
@@ -233,9 +243,7 @@ with st.sidebar:
 
 # ── 상단 · 데이터 ─────────────────────────────────────────
 c_up, c_run = st.columns([5, 1], vertical_alignment="bottom")
-c_up.markdown("""<div class="hero"><div class="ey">DEPARTMENT STORE · CAMPAIGN P&amp;L VALIDATION</div>
-<h1>상품군 캠페인 손익 사전검증</h1>
-<p>매출 진단 → 캠페인 기획 → 2개월 증분 영업이익 검증</p></div>""", unsafe_allow_html=True)
+hero_box = c_up.empty()
 try:
     data = load_excel(up if up else SAMPLE)
 except Exception as ex:  # noqa: BLE001
@@ -321,6 +329,9 @@ if out and out.get("company") != company:
 diag_run = st.session_state.get("diag", diag)
 A_run = st.session_state.get("A", A)
 brief_run = st.session_state.get("brief", brief)
+
+hero_box.markdown(f"""<div class="hero"><h1>상품군 캠페인 손익 사전검증</h1>
+<p>매출 진단부터 캠페인 기획, 2개월 증분 영업이익 검증까지 세 부서의 검토를 한 화면에서</p></div>""", unsafe_allow_html=True)
 
 tabs = st.tabs(["매출 진단", "캠페인 기획", "손익 검증", "결과 보고"])
 
@@ -410,10 +421,10 @@ def my_category(cat: str):
             tg_, top = brief.target_growth, max(brief.target_growth, cap, be if be < 1e6 else 0, 1) * 1.15
             st.markdown("##### 목표 신장률 대비")
             st.markdown(f"""<div class="muted">목표 <b>{tg_:g}%</b> / 증가율 상한 <b>{cap:.1f}%</b> / 손익분기 매출증가율 <b>{be:.1f}%</b>"""
-                        f"""<div class="bar"><span style="left:{min(be, top) / top * 100:.1f}%;background:#f27a86"></span>"""
-                        f"""<span style="left:{cap / top * 100:.1f}%;background:#a6a8ad"></span>"""
-                        f"""<span style="left:{tg_ / top * 100:.1f}%;background:#7c83f7"></span></div>
-<span style="color:#f27a86">| 손익분기</span> &nbsp; <span style="color:#a6a8ad">| 상한</span> &nbsp; <span style="color:#7c83f7">| 목표</span></div>""",
+                        f"""<div class="bar"><span style="left:{min(be, top) / top * 100:.1f}%;background:#a33a3a"></span>"""
+                        f"""<span style="left:{cap / top * 100:.1f}%;background:#9b9ba3"></span>"""
+                        f"""<span style="left:{tg_ / top * 100:.1f}%;background:#23395d"></span></div>
+<span style="color:#a33a3a">| 손익분기</span> &nbsp; <span style="color:#9b9ba3">| 상한</span> &nbsp; <span style="color:#23395d">| 목표</span></div>""",
                         unsafe_allow_html=True)
             if tg_ > cap + 1e-9:
                 st.warning("목표가 증가율 상한 초과 → 승인 불가. 목표 하향 또는 기간·채널 보완 필요")
@@ -537,14 +548,14 @@ with tabs[1]:
                 col.markdown(f"""<div class="card"><div class="muted">{E(res['target']['대상상품군'])} · {mode_badge(res['target'])}</div>
 <h4 style="margin-top:4px">{E(res['target']['대상상품군'])} — 이번 예산으로는 집행하지 않음</h4>
 <div class="muted">판촉비 0 · 2개월 추가 손익 0 · {badge(final_verdict(res))}</div>
-<div class="muted" style="margin-top:6px;color:#f2c94c">{E(res["conclusion"])}</div>
+<div class="muted" style="margin-top:6px;color:#8a6418">{E(res["conclusion"])}</div>
 <div class="muted" style="margin-top:6px">검토한 안은 아래 '반려·수정 과정 보기'에 있음</div></div>""", unsafe_allow_html=True)
                 continue
             col.markdown(f"""<div class="card"><div class="muted">{E(res['target']['대상상품군'])} · {len(res['rounds'])}안째 · {mode_badge(res['target'])}</div>
 <h4 style="margin-top:4px">{E(c.캠페인명)}</h4>
 <div class="muted">{E(ben)} · 2개월 {won(ev['summary']['증분영업이익_2개월'])}{tgap} · {badge(final_verdict(res))}</div>
 {f'<div class="muted" style="margin-top:6px">진단과의 차이 · {E(c.진단과의차이)}</div>' if c.진단과의차이 else ''}
-{f'<div class="muted" style="margin-top:6px;color:{"#f2c94c" if (res.get("needs_review") or res.get("budget_best") or res.get("budget_hold")) else "#f27a86"}">{E(res["conclusion"])}</div>' if not res.get("passed") else ''}
+{f'<div class="muted" style="margin-top:6px;color:{"#8a6418" if (res.get("needs_review") or res.get("budget_best") or res.get("budget_hold")) else "#a33a3a"}">{E(res["conclusion"])}</div>' if not res.get("passed") else ''}
 <div class="copy">{E(c.문구)}</div></div>""", unsafe_allow_html=True)
         for res in out["results"]:
             t = res["target"]

@@ -7,20 +7,21 @@ from plotly.subplots import make_subplots
 
 from config import CATEGORIES
 
-BLUE, RED, GREY, GREEN, AMBER = "#7c83f7", "#f27a86", "#62666d", "#4cb782", "#f2c94c"
-STATUS_COLOR = {"부진": RED, "주의": "#8a7b45", "관찰": "#4a4d55", "양호": "#3a3d44", "참고(제외)": "#2a2c31"}
+BLUE, RED, GREY, GREEN, AMBER = "#23395d", "#a33a3a", "#a1a1aa", "#2f6b4f", "#b08d57"
+INK = "#18181b"
+STATUS_COLOR = {"부진": RED, "주의": "#d9c9a6", "관찰": "#c9c9cf", "양호": "#dcdce0", "참고(제외)": "#ececef"}
 
 
 def _layout(fig, title, h=380):
     title = term(title)
-    fig.update_layout(title=dict(text=title, font=dict(size=14, color="#f7f8f8"), x=0, xanchor="left"),
-                      height=h, margin=dict(l=8, r=8, t=46, b=8), template="plotly_dark",
-                      font=dict(family="Inter, Pretendard Variable, Pretendard, Malgun Gothic, sans-serif", size=12, color="#a6a8ad"),
+    fig.update_layout(title=dict(text=title, font=dict(size=14.5, color=INK), x=0, xanchor="left"),
+                      height=h, margin=dict(l=8, r=8, t=46, b=8), template="plotly_white",
+                      font=dict(family="Pretendard Variable, Pretendard, Malgun Gothic, sans-serif", size=12, color="#5c5c64"),
                       paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                       legend=dict(orientation="h", yanchor="bottom", y=1.0, xanchor="right", x=1, font=dict(size=11)),
-                      hoverlabel=dict(font_family="Inter, Pretendard Variable, Malgun Gothic", bgcolor="#111214", bordercolor="#1f2023", font_color="#f7f8f8"))
-    fig.update_xaxes(gridcolor="#1f2023", zerolinecolor="#2a2b2f", linecolor="#1f2023")
-    fig.update_yaxes(gridcolor="#1f2023", zerolinecolor="#2a2b2f", linecolor="#1f2023")
+                      hoverlabel=dict(font_family="Pretendard Variable, Malgun Gothic", bgcolor="#ffffff", bordercolor="#e7e7ea", font_color=INK))
+    fig.update_xaxes(gridcolor="#f1f1f3", zerolinecolor="#c9c9cf", linecolor="#e7e7ea")
+    fig.update_yaxes(gridcolor="#f1f1f3", zerolinecolor="#c9c9cf", linecolor="#e7e7ea")
     fig.update_traces(selector=dict(type="scatter"), line_width=2, marker_size=5)
     return fig
 
@@ -28,7 +29,7 @@ def _layout(fig, title, h=380):
 def channel_lines(data):
     ch = data.channel
     fig = go.Figure()
-    for col, color, w in [("백화점", "#f7f8f8", 3), ("온라인", BLUE, 2), ("전체유통", GREY, 2), ("대형마트", AMBER, 1.5)]:
+    for col, color, w in [("백화점", BLUE, 3), ("온라인", AMBER, 2), ("전체유통", GREY, 2), ("대형마트", "#7c93b5", 1.5)]:
         if col in ch.columns:
             fig.add_trace(go.Scatter(x=ch.index, y=ch[col], name=col, mode="lines+markers", line=dict(color=color, width=w)))
     return _layout(fig, "유통 업태별 전년 동월 대비 증감률(%)", 320)
@@ -40,7 +41,7 @@ def gap_bar(diag):
                            marker_color=[STATUS_COLOR[s] for s in t["상태"]],
                            text=[f"{v:+.1f}% · {s}" for v, s in zip(t["최근3개월평균"], t["상태"])],
                            textposition="outside", cliponaxis=False))
-    fig.add_vline(x=diag.total_avg, line_dash="dash", line_color="#f7f8f8",
+    fig.add_vline(x=diag.total_avg, line_dash="dash", line_color=INK,
                   annotation_text=f"백화점 전체 {diag.total_avg:+.1f}%", annotation_position="bottom right")
     fig.update_xaxes(range=[0, float(t["최근3개월평균"].max()) * 1.4], ticksuffix="%")
     return _layout(fig, "최근 3개월 평균 증감률 (강조: 부진)", 330)
@@ -91,8 +92,8 @@ def profit_waterfall(ev):
     fig = go.Figure(go.Waterfall(
         x=labels, measure=["relative"] * (len(br) - 1) + ["total"], y=vals,
         text=[f"{x:+,.0f}" for x in vals], textposition="outside",
-        increasing=dict(marker_color=GREEN), decreasing=dict(marker_color=RED), totals=dict(marker_color="#f7f8f8"),
-        connector=dict(line=dict(color="#2a2b2f"))))
+        increasing=dict(marker_color=GREEN), decreasing=dict(marker_color=RED), totals=dict(marker_color=BLUE),
+        connector=dict(line=dict(color="#c9c9cf"))))
     return _layout(fig, "증분 영업이익 브리지 (백만원)", 330)
 
 
@@ -114,8 +115,8 @@ def tornado(df):
     fig.add_trace(go.Bar(y=df["가정"].map(term), x=df["-20%"] - base, base=base, orientation="h", name="−20%", marker_color=RED))
     fig.add_trace(go.Bar(y=df["가정"].map(term), x=df["+20%"] - base, base=base, orientation="h", name="+20%", marker_color=BLUE))
     fig.update_layout(barmode="overlay")
-    fig.add_vline(x=base, line_color="#f7f8f8")
-    fig.add_vline(x=0, line_color="#f27a86", line_dash="dot")
+    fig.add_vline(x=base, line_color=INK)
+    fig.add_vline(x=0, line_color=RED, line_dash="dot")
     return _layout(fig, "민감도: 어떤 가정이 2개월 영업이익을 가장 크게 흔드나 (백만원)", 360)
 
 
