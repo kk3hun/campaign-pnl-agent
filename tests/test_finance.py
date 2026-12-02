@@ -501,6 +501,29 @@ def test_budget_hold_is_not_in_plan_and_prev_promo_is_optional():
     assert "가정용품" not in set(pt["상품군"])                                    # 집행하지 않음은 계획에서 제외
 
 
+def test_experience_cap_is_participant_based_and_breakeven_is_exact():
+    from finance import experience_cap, growth_caps, op_delta2
+    _, _, A, _ = setup()
+    for cat in ("가정용품", "잡화"):
+        B_ = A.base_for(cat)
+        cap = experience_cap(A, B_)
+        assert approx(cap * B_, A.exp_participants * A.exp_per_person, 1e-9)             # 늘어나는 매출 = 참가자 × 1인당 증분
+        assert growth_caps("체험행사", 0.0, None, A, B_)["체험행사 참가자 기준 상한"] == cap
+    assert experience_cap(A, 100.0) < experience_cap(A, 10.0)                          # 큰 상품군일수록 증가율 상한은 낮음
+    # 할인형 손익분기: 2개월 증분 영업이익이 정확히 0
+    m, om = 0.25, A.other_margin("잡화")
+    for d in (0.05, 0.10):
+        for w in (4, 1):
+            be = op_breakeven(1.8, m, d, 0.05, A, "공동판촉할인", om, w / 4)
+            assert abs(float(op_delta2(1.8, be * w / 4, m, d, 0.05, A, "공동판촉할인", om, f=w / 4))) < 1e-6
+    # 실적 보정: 체험행사 실적은 '참가자 1인당 증분 총매출'로 환산해 보정
+    act = pd.DataFrame([{"캠페인명": "t", "상품군": "가정용품", "혜택유형": "체험행사", "혜택률(%)": 0.0,
+                         "예상증가율(%)": 3.0, "실제증가율(%)": 2.0, "실제사용률(%)": None}])
+    _, _, _, pp = calibration.calibrate(act, A)
+    obs = 0.02 * A.base_for("가정용품") / A.exp_participants
+    assert approx(pp, (A.exp_per_person * 2 + obs) / 3, 1e-9)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -13,7 +13,7 @@ MD 손익 관리 기준으로 '캠페인 전(평상시 월) vs 캠페인 후(캠
 
 기준 매출 = 3사 월 총매출 × 상품군 매출 비중.
 통과 = 2개월 증분 영업이익 ≥ 0, 그리고 예상 증가율이 세 상한 이하:
-       ① 일괄 20%  ② 상품군 상대변동성 × 2  ③ 혜택 유형 반응계수 × 혜택률(체험행사는 고정 상한)
+       ① 일괄 20%  ② 상품군 상대변동성 × 2  ③ 혜택 유형 반응계수 × 혜택률(체험행사는 참가자 수 × 1인당 증분 총매출 ÷ 기준 매출)
 """
 from __future__ import annotations
 
@@ -50,7 +50,9 @@ class Assumptions:
     margins: dict = field(default_factory=lambda: dict(MARGIN))
     response: dict = field(default_factory=lambda: {k: v["반응계수"] for k, v in BENEFITS.items()})
     factors: dict = field(default_factory=lambda: {k: v["계수"] for k, v in BENEFITS.items()})       # 사용률·원가율(실적 보정 가능)
-    exp_caps: dict = field(default_factory=lambda: {k: v.get("기대증가율상한") for k, v in BENEFITS.items()})
+    exp_participants: float = BENEFITS["체험행사"]["회차"] * BENEFITS["체험행사"]["정원"]     # 체험행사 참가자(명, 점포·월)
+    exp_per_person: float = (BENEFITS["체험행사"]["구매전환율"] * BENEFITS["체험행사"]["참가객단가"]
+                             * BENEFITS["체험행사"]["파급배수"])                         # 참가자 1인당 증분 총매출(억원) — 실적 보정 가능
     promo_budget: float | None = None      # 캠페인당 판촉 예산 한도(억원). None이면 제한 없음
     experience_cost: float = BENEFITS["체험행사"]["운영비"]   # 체험행사 운영비(억원, 점포·월) — 행사 기간만큼
 
@@ -188,23 +190,36 @@ def op_delta2(B, g, m, d, c, A, benefit, other_m, fm=1.0, f=1.0):
     return (L["영업이익"][1] - L["영업이익"][0]) - pf - can
 
 
-def growth_caps(benefit, d, rel_vol, A: Assumptions) -> dict:
+def experience_cap(A: Assumptions, B: float) -> float:
+    """체험행사 증가율 상한(캠페인 기간 기준) = 참가자 수 × 1인당 증분 총매출 ÷ 상품군 월 총매출.
+    참가자는 행사 기간만큼, 기준 매출도 행사 기간만큼이라 기간과 무관."""
+    return A.exp_participants * A.exp_per_person / B if B > 0 else 0.0
+
+
+def growth_caps(benefit, d, rel_vol, A: Assumptions, B: float | None = None) -> dict:
     caps = {"일괄 상한": A.max_growth}
     if rel_vol and rel_vol > 0:
         caps[f"상품군 변동성 × {A.z_k:g}"] = rel_vol * A.z_k / 100
     sp = BENEFITS[benefit]
     if sp["처리"] == "투자형":
-        caps["체험행사 기대 상한"] = A.exp_caps.get(benefit) or sp["기대증가율상한"]
+        caps["체험행사 참가자 기준 상한"] = experience_cap(A, A.base_sales if B is None else B)
     else:
         caps[f"반응계수 {A.response.get(benefit, sp['반응계수']):g} × 혜택률"] = A.response.get(benefit, sp["반응계수"]) * d
     return caps
 
 
 def op_breakeven(B, m, d, c, A, benefit, other_m, f=1.0):
-    """2개월 증분 영업이익 = 0 이 되는 '캠페인 기간' 판매 증가율 (증가율에 선형)."""
-    a0, a1 = op_delta2(B, 0.0, m, d, c, A, benefit, other_m, f=f), op_delta2(B, f, m, d, c, A, benefit, other_m, f=f)
-    slope = a1 - a0
-    return -a0 / slope if slope > 0 else math.inf
+    """2개월 증분 영업이익 = 0 이 되는 '캠페인 기간' 판매 증가율.
+    증가율에 대해 구간별 선형(할인형은 순매출이 늘기 시작하는 지점에서 앞당김·잠식이 붙어 기울기가 꺾임)이라 이분법으로 찾음."""
+    h = lambda x: float(op_delta2(B, x * f, m, d, c, A, benefit, other_m, f=f))  # noqa: E731
+    if h(0.0) >= 0:
+        return 0.0
+    hi = 1.0
+    while h(hi) < 0:
+        hi *= 2
+        if hi > 1e3:
+            return math.inf
+    return _bisect(h, 0.0, hi) or math.inf
 
 
 def _bisect(f, lo, hi, n=60):
@@ -288,7 +303,7 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
     pf, can = (float(x) for x in carry_over(L, m, om, A))
     net = float(L["영업이익"][1] - L["영업이익"][0])
     net2 = net - pf - can
-    caps = growth_caps(bt, d, rel_volatility, A)
+    caps = growth_caps(bt, d, rel_volatility, A, B)
     sim = simulate(camp, A, rel_volatility, runs=simulate_runs)
     spend = promo_spend(B, g, m, d, c, A, bt, fr)
 
@@ -356,6 +371,9 @@ def tornado(camp: CampaignInput, A: Assumptions) -> pd.DataFrame:
                       ("잠식 비율", "cannibalization"), ("공동판촉 분담률", "dept_share")]:
         vals = [run(A_=Assumptions(**{**A.__dict__, attr: getattr(A, attr) * f})) for f in (0.8, 1.2)]
         rows.append({"가정": lab, "-20%": vals[0], "+20%": vals[1]})
+    if BENEFITS[bt]["처리"] == "투자형":
+        vals = [run(A_=Assumptions(**{**A.__dict__, "experience_cost": A.experience_cost * f})) for f in (0.8, 1.2)]
+        rows.append({"가정": "체험행사 운영비", "-20%": vals[0], "+20%": vals[1]})
     df = pd.DataFrame(rows)
     df["기준"] = run()
     df["변화폭"] = (df["+20%"] - df["-20%"]).abs()
@@ -400,7 +418,7 @@ def _candidates(camp: CampaignInput, A: Assumptions, rel_volatility, types: list
 
     for bt in types:
         for d in ([0.0] if BENEFITS[bt]["처리"] == "투자형" else grid):
-            cap = min(growth_caps(bt, d, rel_volatility, A).values())
+            cap = min(growth_caps(bt, d, rel_volatility, A, B).values())
             gp = round(cap * A.safety_buffer, 4)              # 캠페인 기간 증가율(상한 × 90%)
             if gp <= 0:
                 continue
@@ -447,7 +465,7 @@ def _need_budget(camp: CampaignInput, A: Assumptions, alt: dict) -> float:
 
 
 def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, allowed: list[str] | None = None) -> list[dict]:
-    caps = growth_caps(camp.benefit_type, camp.discount, rel_volatility, A)
+    caps = growth_caps(camp.benefit_type, camp.discount, rel_volatility, A, A.base_for(camp.category))
     gp_now = camp.growth / camp.frac
     over = [f"{k} {v:.1%}" for k, v in caps.items() if gp_now > v + 1e-9]
     alt = best_alternative(camp, A, rel_volatility, allowed)
@@ -575,6 +593,8 @@ def assumption_register(A: Assumptions) -> pd.DataFrame:
         ("지급수수료", f"순매출 × {A.card_ratio:.0%} × {A.card_fee:.0%}", "카드 결제 비중 × 카드수수료율", "팀 가정"),
         ("앞당김 · 잠식", f"증분 순매출의 {A.pull_forward:.0%} · {A.cannibalization:.0%}", "다음 달 수요 감소 · 타 상품군 매출 이동", "팀 가정"),
         ("증가율 상한", f"일괄 {A.max_growth:.0%}, 상품군 상대변동성 × {A.z_k:g}, 반응계수 × 혜택률", "부풀린 기대치 방지", "팀 가정"),
+        ("체험행사 증가율 상한", f"참가자 {A.exp_participants:,.0f}명 × 1인당 증분 총매출 {A.exp_per_person * 1e4:,.0f}만 원 ÷ 상품군 월 총매출",
+         "8회 × 20명, 구매 전환 50% × 객단가 40만 원 × 동반·재방문 파급 5배 — 근거 자료 없음", "팀 가정"),
     ]
     for k, v in BENEFITS.items():
         r = A.response.get(k, v["반응계수"])

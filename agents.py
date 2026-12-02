@@ -405,7 +405,7 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
 def offline_cfo(ev: dict) -> CFOOutput:
     v, c = ev["summary"], ev["campaign"]
     mg = f", 적용 M/G {v['적용MG']:.1%}" if v["처리"] == "M/G조정" else ""
-    base = (f"{c['category']} {c['benefit_type']} {c['discount']:.1%}{mg}, 예상 증가율 {c['growth']:.1%}(상한 {v['증가율상한']:.1%}) 기준 "
+    base = (f"{c['category']} {benefit_label(c['benefit_type'], c['discount'] * 100)}{mg}, 예상 증가율 {c['growth']:.1%}(상한 {v['증가율상한']:.1%}) 기준 "
             f"{v['결론']} 흑자 확률 {v['흑자확률']:.0%}.")
     if ev["verdict"] == "반려":
         failed = [x["기준"] for x in ev["checks"] if not x["통과"]]
