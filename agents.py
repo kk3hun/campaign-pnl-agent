@@ -254,12 +254,20 @@ SYS_MKT = """너는 {company} 마케팅팀 담당자다. 멤버십 포인트는 
 - 예상 증가율은 캠페인 기간과 상관없이 '캠페인이 있는 달 전체' 기준으로 낸다.
 - 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
+SYS_MKT_FIRST = """
+
+[이번 요청: 1차안]
+- 이번은 재무팀 검증 전 1차안이다. 손익 계산 도구(simulate_campaign·submit_campaign) 없이, 마케팅 관점의 판단만으로 바로 작성한다. 위 규칙 중 도구 관련 내용은 이번에는 적용하지 않는다.
+- 혜택 유형은 {types} 중에서 고른다.
+- 예상 매출증가율은 1개월 캠페인 기준 마케팅팀의 기대치로 잡되 20% 이하로 한다.
+- '근거'에는 진단 원인과 타깃에 비춰 이 혜택을 고른 이유를 쓴다(손익 계산 결과는 아직 없음)."""
+
 SYS_CFO = """너는 {company} 재무팀 손익 검토 담당이다.
-손익 엔진이 MD 손익 기준으로 만든 '캠페인 전후 손익 비교표'와 2개월 보정(다음 달 앞당김·타 상품군 잠식), 흑자 확률을 읽고 판정 사유를 쓴다.
+손익 엔진이 MD 손익 기준으로 만든 '캠페인 전후 손익 비교표'와 2개월 보정(수요 선점·타 상품군 잠식), 흑자 확률을 읽고 판정 사유를 쓴다.
 - 판정(통과/반려)은 엔진이 이미 정했다(2개월 증분 영업이익 ≥ 0, 예상 증가율 ≤ 세 상한). 뒤집지 않는다.
 - 숫자는 입력값만 인용한다. 무엇 때문에 영업이익이 늘거나 줄었는지를 2~3문장으로.
 - 반려면 '고칠 칸, 현재값 → 권장값, 이유'를 마케팅팀이 바로 고칠 수 있게 쓴다.
-- 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
+- 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수, 수요 선점, 타 상품군 잠식. 입력의 앞당김은 '수요 선점'으로 쓴다. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
 
 # ── 입력 규칙 (① 우회 차단) ─────────────────────────────────────
@@ -621,9 +629,16 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             if prev is not None:
                 prompt += ("\n\n직전 캠페인안:\n" + prev.model_dump_json() + "\n\n재무팀 반려 피드백(고칠 칸):\n" +
                            json.dumps(fixes, ensure_ascii=False, default=str) + "\n\n피드백을 반영해 다시 작성해.")
-            camp = try_llm(f"② 마케팅팀 {t['대상상품군']} {rnd + 1}안",
-                           lambda: llm.propose_with_tools(sys_mkt, prompt, simulate, allowed=allowed),
-                           lambda: offline_marketer(t, prev, fixes, company, brief))
+            if prev is None:   # 1차안: 손익 계산 도구 없이 마케팅 관점으로만 (재무팀 검증 전 초안)
+                first_types = [b_ for b_ in allowed if b_ != "체험행사"] or list(allowed)
+                camp = try_llm(f"② 마케팅팀 {t['대상상품군']} {rnd + 1}안",
+                               lambda: llm.ask("② 마케팅팀 1차안", sys_mkt + SYS_MKT_FIRST.format(types="·".join(first_types)),
+                                               prompt, Campaign),
+                               lambda: offline_marketer(t, prev, fixes, company, brief))
+            else:              # 재제안: 손익 계산 도구로 여러 안을 시험한 뒤 제출
+                camp = try_llm(f"② 마케팅팀 {t['대상상품군']} {rnd + 1}안",
+                               lambda: llm.propose_with_tools(sys_mkt, prompt, simulate, allowed=allowed),
+                               lambda: offline_marketer(t, prev, fixes, company, brief))
             camp.대상상품군 = t["대상상품군"]
             if llm and len(camp.문구) > COPY_MAX:   # 문구 길이: 한 번 다시 쓰게 함
                 try:

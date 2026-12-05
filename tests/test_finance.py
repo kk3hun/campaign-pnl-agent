@@ -172,6 +172,9 @@ class FakeClient:
             out = DiagOutput(전체요약="요약", 코멘트=[DiagComment(상품군="가정용품", 진단코멘트="코멘트")])
         elif output_format is CFOOutput:
             out = CFOOutput(판정사유="사유", 마케터에게="지시")
+        elif output_format.__name__ == "Campaign" and messages[0]["content"].startswith("진단 결과"):   # 1차안(도구 없이)
+            cat = "가정용품" if "가정용품" in messages[0]["content"][:200] else "잡화"
+            out = offline_marketer({"대상상품군": cat, "원인가설": "구매단가"})
         elif output_format.__name__ == "Campaign":       # 문구가 길어 다시 쓰게 한 요청
             import json
             txt = messages[0]["content"]

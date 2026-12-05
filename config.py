@@ -13,9 +13,9 @@ EFFORT = "medium"
 # 캠페인을 제안하는 백화점 (진단 데이터는 3사 합계로 동일, 문구·리포트만 바뀜)
 # 화면·보고서·문구에는 익명 이름(백화점 A/B/C)만 표시. 'source'는 그 회사 설정(포인트 등)을 가져온 원래 회사
 COMPANIES = {
-    "백화점 A": {"point": "L.POINT", "source": "롯데백화점"},
-    "백화점 B": {"point": "H.Point", "source": "현대백화점"},
-    "백화점 C": {"point": "신세계포인트", "source": "신세계백화점"},
+    "백화점 A": {"point": "A 멤버십 포인트", "source": "롯데백화점"},
+    "백화점 B": {"point": "B 멤버십 포인트", "source": "현대백화점"},
+    "백화점 C": {"point": "C 멤버십 포인트", "source": "신세계백화점"},
 }
 DEFAULT_COMPANY = "백화점 A"
 
