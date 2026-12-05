@@ -306,11 +306,13 @@ if use_calib and data.actuals is not None:
 run = c_run.button("분석 실행", type="primary", width="stretch", disabled=need_focus)
 if need_focus:
     c_run.caption("담당 상품군 1개 이상 선택 필요")
-q_ok = sum(q["결과"] == "정상" for q in data.quality)
+q_bad = [q["점검 항목"] for q in data.quality if q["결과"] != "정상"]
 st.markdown(f'<div class="cap">{"업로드 데이터" if up else "산업통상부 2026.9"} · {E(data.period)} · '
-            f'품질 {q_ok}/{len(data.quality)} · {E("담당 상품군 " + ", ".join(focus)) if focus else "AI 자동 선정"}'
+            f'{E("담당 상품군 " + ", ".join(focus)) if focus else "AI 자동 선정"}'
             f' · 금액은 점포 1개 기준(월 총매출 {eok(store, 0)})'
             f'{" · 마케팅 설정 " + str(len(brief.changed())) + "개" if not brief.is_default() else ""}</div>', unsafe_allow_html=True)
+if q_bad:
+    st.warning(f"데이터 점검 {len(q_bad)}개 항목 확인 필요: {', '.join(q_bad)} — 사이드바 「데이터 · 가정값 관리 → 데이터 품질 점검」에서 확인")
 for w in data.warnings:
     st.warning(w)
 
