@@ -44,7 +44,7 @@ from config import (BENEFITS, CATEGORIES, COMPANIES, DEFAULT_COMPANY, EXCLUDE_FR
 from data_loader import load_excel
 from diagnosis import fmt_growth, pc_status, purchase_status, run_diagnosis
 from finance import (Assumptions, CampaignInput, assumption_register, evaluate, growth_caps, op_breakeven, op_delta2, period_label,
-                     promo_spend, tornado, within_budget)
+                     promo_spend, tipping_text, tornado, within_budget)
 import calibration
 import hashlib
 from wording import benefit_label, glossary_df, term, term_df, eok
@@ -154,7 +154,7 @@ iframe{border-radius:8px}
 @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
 </style>""", unsafe_allow_html=True)
 
-BADGE = {"통과": "ok", "반려": "no", "정상": "ok", "확인 필요": "no", "조건부": "cond", "예산 내 최선": "cond", "조건 내 최선": "cond", "보류": "cond"}
+BADGE = {"위험 주의": "cond", "통과": "ok", "반려": "no", "정상": "ok", "확인 필요": "no", "조건부": "cond", "예산 내 최선": "cond", "조건 내 최선": "cond", "보류": "cond"}
 
 
 def mode_badge(t):
@@ -175,6 +175,11 @@ def final_verdict(res):
 
 def badge(t):
     return f'<span class="b {BADGE.get(t, "ref")}">{E(term(t))}</span>'
+
+
+def risk_badge(ev):
+    """승인이지만 흑자 확률이 낮은 안 — 판정은 그대로 두고 주의 배지만 덧붙임."""
+    return f" {badge('위험 주의')}" if ev["eval"]["summary"].get("위험주의") and ev["eval"]["verdict"] == "통과" else ""
 
 
 def kpi(col, value, label, sub=""):
@@ -521,7 +526,8 @@ with tabs[1]:
         n_ok = sum(final_verdict(r) == "통과" for r in out["results"])
         n_rev = sum(final_verdict(r) == "조건부" for r in out["results"])
         n_bb = sum(final_verdict(r) in ("예산 내 최선", "조건 내 최선") for r in out["results"])
-        lead(f"최종안 {len(out['results'])}개 중 {n_ok}개 승인" + (f", {n_rev}개 조건부 승인(담당자 확인 필요)" if n_rev else "")
+        n_risk = sum(final_verdict(r) == "통과" and r["rounds"][-1]["eval"]["summary"].get("위험주의") for r in out["results"])
+        lead(f"최종안 {len(out['results'])}개 중 {n_ok}개 승인" + (f"(위험 주의 {n_risk}개)" if n_risk else "") + (f", {n_rev}개 조건부 승인(담당자 확인 필요)" if n_rev else "")
              + (f", {n_bb}개 {'예산' if out.get('budget_plan') else '조건'} 내 최선안(손실 예상)" if n_bb else ""),
              "1차안이 반려되면 재무팀 에이전트가 수정 항목과 권장값을 제시하고, 마케팅팀 에이전트가 재제안함")
         if not brief_run.is_default():
@@ -554,7 +560,8 @@ with tabs[1]:
                 continue
             col.markdown(f"""<div class="card"><div class="muted">{E(res['target']['대상상품군'])} · {len(res['rounds'])}안째 · {mode_badge(res['target'])}</div>
 <h4 style="margin-top:4px">{E(c.캠페인명)}</h4>
-<div class="muted">{E(ben)} · 2개월 {won(ev['summary']['증분영업이익_2개월'])}{tgap} · {badge(final_verdict(res))}</div>
+<div class="muted">{E(ben)} · 2개월 {won(ev['summary']['증분영업이익_2개월'])}{tgap} · {badge(final_verdict(res))}{risk_badge(x)}</div>
+{f'<div class="muted" style="margin-top:6px;color:#8a6418">흑자 확률 {ev["summary"]["흑자확률"]:.0%} — 평균은 이익이나 손실 가능성이 큼. 실행 중 실적 점검 필요</div>' if risk_badge(x) else ''}
 {f'<div class="muted" style="margin-top:6px">진단과의 차이 · {E(c.진단과의차이)}</div>' if c.진단과의차이 else ''}
 {f'<div class="muted" style="margin-top:6px;color:{"#8a6418" if (res.get("needs_review") or res.get("budget_best") or res.get("budget_hold")) else "#a33a3a"}">{E(res["conclusion"])}</div>' if not res.get("passed") else ''}
 {f'<div class="muted" style="margin-top:6px">혜택 내용 · {E(c.혜택내용)}</div>' if c.혜택내용 else ''}
@@ -621,11 +628,13 @@ with tabs[2]:
         x = res["rounds"][ri]
         ev, c, v = x["eval"], x["campaign"], x["eval"]["summary"]
         vd = final_verdict(res) if ri == len(res["rounds"]) - 1 else ev["verdict"]
-        st.markdown(f'<div class="lead">{badge(vd)}&nbsp; 흑자 확률 {v["흑자확률"]:.0%}'
+        st.markdown(f'<div class="lead">{badge(vd)}{risk_badge(x) if vd == "통과" else ""}&nbsp; 흑자 확률 {v["흑자확률"]:.0%}'
                     f' <span class="m">— {E(pick)} {x["round"]}안, {E(benefit_label(c.혜택유형, c.할인율_퍼센트))} · {mode_badge(res["target"])}</span></div>',
                     unsafe_allow_html=True)
         if vd in ("조건부", "예산 내 최선", "조건 내 최선", "보류"):
             st.warning(res["conclusion"])
+        elif vd == "통과" and v.get("위험주의"):
+            st.warning(f"위험 주의 — 승인 기준은 충족하나 흑자 확률이 {v['흑자확률']:.0%}로 손실 가능성이 큼. {tipping_text(v)}")
         if brief_run.weeks < 4:
             st.info(f"{brief_run.weeks}주 캠페인 — 예상 매출증가율을 월 기준으로 환산(× {brief_run.weeks}/4)해 입력됨: "
                     f"마케팅팀 {c.예상매출증가율_퍼센트:g}% → 손익 계산 {ev['campaign']['growth']:.2%}")
@@ -633,6 +642,8 @@ with tabs[2]:
         kpi(k[0], won(v["증분영업이익_2개월"]), "2개월 증분 영업이익", f"캠페인 월 {eok(v['증분영업이익'], 1, True)}")
         kpi(k[1], pct(v["손익분기증가율"]), "손익분기 매출증가율", f"예상 {c.예상매출증가율_퍼센트:g}%")
         kpi(k[2], pct(v["증가율상한"]), "증가율 상한", "3개 상한 중 최솟값")
+        if tipping_text(v) and not (vd == "통과" and v.get("위험주의")):
+            st.caption("판정 전환점 · " + tipping_text(v))
         st.write("")
         with st.expander("상세 — 재무팀 의견 · MD 손익표 · 승인 조건"):
             st.markdown(f'<div class="card muted"><b>재무팀 에이전트</b> {E(term(x["cfo"].판정사유))}<br>{E(term(x["cfo"].마케터에게))}</div>',

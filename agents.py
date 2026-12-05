@@ -30,7 +30,9 @@ from brief import MarketingBrief
 from wording import benefit_label, eok
 from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
 from diagnosis import Diagnosis
-from finance import Assumptions, CampaignInput, allocate_budget, evaluate, growth_caps, period_label, summarize_for_llm
+from config import FIN as _FIN
+from finance import (Assumptions, CampaignInput, allocate_budget, evaluate, growth_caps, period_label, summarize_for_llm,
+                     tipping_text)
 
 BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트"]
 COPY_MAX = FIN["copy_max_len"]
@@ -268,6 +270,7 @@ SYS_CFO = """너는 {company} 재무팀 손익 검토 담당이다.
 - 판정(통과/반려)은 엔진이 이미 정했다(2개월 증분 영업이익 ≥ 0, 예상 증가율 ≤ 세 상한). 뒤집지 않는다.
 - 숫자는 입력값만 인용한다. 무엇 때문에 영업이익이 늘거나 줄었는지를 2~3문장으로.
 - 반려면 '고칠 칸, 현재값 → 권장값, 이유'를 마케팅팀이 바로 고칠 수 있게 쓴다.
+- 요약의 위험주의가 true면(통과했지만 흑자 확률이 낮음) '위험 주의'임을 밝히고, 요약의 전환점을 인용해 실행 중 무엇을 점검할지 쓴다.
 - 용어는 다음 표준만 사용: 총매출, 순매출, 상품이익, M/G, 적용 M/G, 매출차감액, 매출이익, 판매관리비, 영업이익, 증분 영업이익, 손익분기 매출증가율, 객단가, 구매고객수, 수요 선점, 타 상품군 잠식. 입력의 앞당김은 '수요 선점'으로 쓴다. '남는 돈', '마진' 같은 구어 표현 금지(고객용 알림 문구는 예외)."""
 
 
@@ -528,6 +531,9 @@ def offline_cfo(ev: dict) -> CFOOutput:
         failed = [x["기준"] for x in ev["checks"] if not x["통과"]]
         msg = "; ".join(f"{f['칸']}: {_fmt(f['현재값'])} → {_fmt(f['권장값'])} ({f['이유']})" for f in ev["fixes"])
         return CFOOutput(판정사유=base + f" 미달: {', '.join(failed)}.", 마케터에게=msg)
+    if v.get("위험주의"):
+        return CFOOutput(판정사유=base + f" 승인 기준은 충족하나 흑자 확률이 {_FIN['risk_warn']:.0%} 미만이라 위험 주의.",
+                         마케터에게=f"{tipping_text(v)}. 실행 중 주간 매출증가율을 점검하고, 종료 후 '실적입력' 시트에 실적을 입력해 계수 보정.")
     return CFOOutput(판정사유=base, 마케터에게="계획대로 진행. 종료 후 '실적입력' 시트에 실제 매출증가율·사용률을 입력해 예측 대비 실적 비교·계수 보정.")
 
 
@@ -709,6 +715,8 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
         out_fix = review[0] if review else None
         if passed:
             concl = f"{'승인' if final['eval']['verdict'] == '통과' else final['eval']['verdict']} ({len(rounds)}안)"
+            if final["eval"]["summary"].get("위험주의"):
+                concl += f" · 위험 주의(흑자 확률 {final['eval']['summary']['흑자확률']:.0%})"
         elif review:
             opts = []
             for f in review:

@@ -538,6 +538,28 @@ def test_breakeven_is_exact():
             assert abs(float(op_delta2(1.8, be * w / 4, m, d, 0.05, A, "공동판촉할인", om, f=w / 4))) < 1e-6
 
 
+
+def test_risk_caution_keeps_verdict_and_tipping_points_are_exact():
+    """흑자 확률이 낮은 승인안은 판정은 승인 그대로, '위험 주의'만 붙음. 전환점에서는 2개월 손익이 정확히 0."""
+    from dataclasses import replace
+    from finance import op_delta2, tipping_text
+    d, _, A, vol = setup()
+    A, _ = calibration.apply(d.actuals, A)
+    ev = evaluate(CampaignInput("t", "잡화", "사은행사", 0.03, 0.0648, 0.05), A, vol["잡화"])
+    v = ev["summary"]
+    assert ev["verdict"] == "통과" and v["흑자확률"] < 0.7 and v["위험주의"]
+    assert tipping_text(v).startswith("다음 중 하나만 바뀌어도 손실")
+    B, m, om = A.base_for("잡화"), A.margins["잡화"], A.other_margin("잡화")
+    tp = {r["항목"]: r["전환점"] for r in v["전환점"]}
+    assert abs(float(op_delta2(B, 0.0648, m, 0.03, 0.05, replace(A, pull_forward=tp["수요 선점률"]), "사은행사", om))) < 1e-9
+    assert abs(float(op_delta2(B, 0.0648, m, 0.03, 0.05, replace(A, cannibalization=tp["타 상품군 잠식률"]), "사은행사", om))) < 1e-9
+    fm = tp["사은품 원가율"] / A.factors["사은행사"]
+    assert abs(float(op_delta2(B, 0.0648, m, 0.03, 0.05, A, "사은행사", om, fm=fm))) < 1e-9
+    # 반려안에는 위험 주의를 붙이지 않음
+    ev2 = evaluate(CampaignInput("t", "가정용품", "사은행사", 0.03, 0.0648, 0.05), A, vol["가정용품"])
+    assert ev2["verdict"] == "반려" and not ev2["summary"]["위험주의"]
+    assert tipping_text(ev2["summary"]).startswith("다음 중 하나가 되면 이익")
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -15,7 +15,7 @@ import calibration
 from diagnosis import fmt_growth, pc_status, purchase_status, trend_change
 from config import DEFAULT_COMPANY
 from wording import LABELS, benefit_label, eok, glossary_df, term
-from finance import Assumptions, assumption_register
+from finance import Assumptions, assumption_register, tipping_text
 
 E = html.escape
 BADGE = {"통과": "ok", "반려": "no", "양호": "ok", "주의": "cond", "미달": "no", "참고": "ref"}
@@ -161,7 +161,7 @@ def build_html(diag, out: dict, team: str = "", data=None, A: Assumptions | None
     items = "".join(
         f"<li><b>{E(r['target']['대상상품군'])}</b> — {E(benefit_label(f['campaign'].혜택유형, f['campaign'].할인율_퍼센트))}, 예상 +{f['campaign'].예상매출증가율_퍼센트:g}% · "
         f"2개월 증분 영업이익 {won(f['eval']['summary']['증분영업이익_2개월'])}(흑자 확률 {f['eval']['summary']['흑자확률']:.0%}) · "
-        f"<span class='b {'cond' if r.get('needs_review') else BADGE[f['eval']['verdict']]}'>{E(r['conclusion'])}</span></li>" for r, f in zip(results, finals))
+        f"<span class='b {'cond' if r.get('needs_review') or f['eval']['summary'].get('위험주의') else BADGE[f['eval']['verdict']]}'>{E(r['conclusion'])}</span></li>" for r, f in zip(results, finals))
     P.append(f"""<section class="summary"><b>요약</b><ul>{items}</ul>
 <p class="note" style="margin:8px 0 0">{E(out['diag_summary'])}</p></section>
 <div class="kpis"><div class="kpi"><div class="v">{diag.total_avg:+.1f}%</div><div class="l">백화점 전체 최근 3개월</div></div>
@@ -209,7 +209,8 @@ def build_html(diag, out: dict, team: str = "", data=None, A: Assumptions | None
 {_tbl(_pnl_df(ev), cls='t pnl')}
 <p class="note">2개월 보정: 캠페인 월 {eok(v['증분영업이익'], 1, True)} − 다음 달 앞당김 {eok(v['앞당김'], 1)} − 타 상품군 잠식 {eok(v['잠식'], 1)} = <b>{eok(v['증분영업이익_2개월'], 1, True)}</b>
  · 기준 매출 {eok(v['기준매출'], 1)}(점포 월 총매출 × 비중)</p>
-<p class="verdict {'ok' if ok else 'no'}">✔ {E(v['결론'])} 흑자 확률 {v['흑자확률']:.0%}.</p>
+<p class="verdict {'ok' if ok else 'no'}">✔ {E(v['결론'])} 흑자 확률 {v['흑자확률']:.0%}{' — 위험 주의(승인 기준은 충족하나 흑자 확률 70% 미만)' if v.get('위험주의') else ''}.</p>
+{f'<p class="note">판정 전환점 · {E(tipping_text(v))}</p>' if tipping_text(v) else ''}
 {_tbl(chk, badge_cols=('결과',))}
 <p class="note">상품이익률 {v['상품이익률_전']:.1%} → {v['상품이익률_후']:.1%} · 손익분기 매출증가율 {pct(v['손익분기증가율'])} · 손익분기 M/G {pct(v['필요MG'])}</p>
 {_margin_adjust_html(ev)}

@@ -180,6 +180,50 @@ def op_delta2(B, g, m, d, c, A, benefit, other_m, fm=1.0, f=1.0):
     return (L["영업이익"][1] - L["영업이익"][0]) - pf - can
 
 
+COST_FACTOR_LABEL = {"사은행사": "사은품 원가율", "에누리쿠폰": "쿠폰 사용률", "포인트": "포인트 사용률"}
+
+
+def tipping_points(L, net2, m, other_m, A: Assumptions, benefit: str, gp: float, be: float, req_mg: float) -> list[dict]:
+    """판정 전환점: 다른 값은 그대로 두고 이 값 하나만 바뀌어도 2개월 증분 영업이익의 부호가 바뀌는 지점.
+    2개월 손익은 수요 선점률·잠식률·비용계수에 대해 선형이라 바로 풀 수 있음."""
+    rows = []
+    if math.isfinite(be):
+        rows.append({"항목": "예상 매출증가율", "현재": gp, "전환점": be})
+    if math.isfinite(req_mg) and 0.01 < req_mg < 0.95:
+        rows.append({"항목": "M/G", "현재": m, "전환점": req_mg})
+    dns = float(max(L["순매출"][1] - L["순매출"][0], 0.0))
+    unit = A.adv_rate + A.fee_rate
+    for lab, cur, slope in [("수요 선점률", A.pull_forward, dns * (m - unit)),
+                            ("타 상품군 잠식률", A.cannibalization, dns * (other_m - unit))]:
+        if slope > 1e-12:
+            t = cur + net2 / slope
+            if 0 <= t <= 1:
+                rows.append({"항목": lab, "현재": cur, "전환점": t})
+    ded = float(L["매출차감액"][1])
+    if benefit in COST_FACTOR_LABEL and ded > 1e-12:
+        cur = A.factors.get(benefit, BENEFITS[benefit]["계수"])
+        t = cur * (1 + net2 / ded)
+        if 0 <= t <= 1:
+            rows.append({"항목": COST_FACTOR_LABEL[benefit], "현재": cur, "전환점": t})
+    return rows
+
+
+def _rate(x: float) -> str:
+    return f"{x * 100:.2f}".rstrip("0").rstrip(".") + "%"
+
+
+def tipping_text(v: dict, limit: int = 5) -> str:
+    """'예상 매출증가율 6.48% → 6.3% 미만' 같은 한 줄 설명."""
+    ok = v["증분영업이익_2개월"] >= 0
+    parts = []
+    for r in v.get("전환점", [])[:limit]:
+        cond = "미만" if r["전환점"] < r["현재"] else "초과"
+        parts.append(f"{r['항목']} {_rate(r['현재'])} → {_rate(r['전환점'])} {cond}")
+    if not parts:
+        return ""
+    return ("다음 중 하나만 바뀌어도 손실: " if ok else "다음 중 하나가 되면 이익: ") + " · ".join(parts)
+
+
 def benefit_desc(bt: str, A: Assumptions) -> str:
     return BENEFITS[bt]["설명"]
 
@@ -306,6 +350,7 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
         "흑자확률": sim["흑자확률"], "결론": _conclusion(L, pf, can),
         "판촉비": spend["합계"], "판촉비내역": spend, "판촉예산": A.promo_budget,
     }
+    summary["전환점"] = tipping_points(L, net2, m, om, A, bt, gp, summary["손익분기증가율"], summary["필요MG"])
     checks = [{"기준": "2개월 증분 영업이익 ≥ 0", "실제값": f"{eok(net2, 1, True)}", "통과": net2 >= 0}]
     for name, cap in caps.items():
         checks.append({"기준": f"예상 증가율 ≤ {name}", "실제값": f"{gp:.1%} / 상한 {cap:.1%}", "통과": gp <= cap + 1e-9})
@@ -313,6 +358,7 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
         checks.append({"기준": "판촉비 ≤ 판촉 예산", "실제값": f"{eok(spend['합계'], 1)} / 예산 {eok(A.promo_budget, 1)}",
                        "통과": within_budget(spend["합계"], A)})
     verdict = "통과" if all(x["통과"] for x in checks) else "반려"
+    summary["위험주의"] = verdict == "통과" and summary["흑자확률"] < FIN["risk_warn"]
     fixes = recommend_fixes(camp, A, rel_volatility, allowed) if verdict == "반려" else []
     return {"campaign": asdict(camp) | {"마진율": m, "적용MG": amg, "처리": camp.treatment, "광고비": c},
             "verdict": verdict, "checks": checks, "fixes": fixes, "pnl": pnl_table(L, _comments(L, camp, m, amg)),
@@ -595,7 +641,7 @@ def summarize_for_llm(ev: dict) -> dict:
                 f2[k] = _pct(v)
         fixes.append(f2)
     return {"캠페인": _unitize(ev["campaign"]), "판정": ev["verdict"], "기준": ev["checks"], "권장수정": _unitize(fixes),
-            "요약": _unitize(ev["summary"]),
+            "요약": _unitize({**ev["summary"], "전환점": tipping_text(ev["summary"]), "위험주의": bool(ev["summary"].get("위험주의"))}),
             "전후손익": [_unitize({"항목": r["항목"].strip(), "전": r["캠페인 전"], "후": r["캠페인 후"], "증감액": r["증감액"],
                                    "비고": r["비고"]}) for r in ev["pnl"].to_dict("records")]}
 

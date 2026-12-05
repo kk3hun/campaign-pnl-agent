@@ -108,7 +108,7 @@ def plan_table(out: dict, A: Assumptions, month: str | None = None) -> pd.DataFr
                 "2개월 증분 영업이익(억)": round(v["증분영업이익_2개월"], 2) if i == 0 else None,
                 "판촉비 1억당 증분 매출(억)": round(eff["매출효율"], 2) if i == 0 and eff["매출효율"] else None,
                 "판정": (("예산 내 최선안" if r.get("배정예산") is not None else "조건 내 최선안") if r.get("budget_best") else "조건부 승인" if r.get("needs_review")
-                         else {"통과": "승인"}.get(ev["verdict"], ev["verdict"])),
+                         else ("승인(위험 주의)" if v.get("위험주의") else "승인") if ev["verdict"] == "통과" else ev["verdict"]),
                 "작성 점검": " · ".join(miss) if miss else "충족",
             })
     return pd.DataFrame(rows)
