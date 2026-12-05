@@ -190,6 +190,17 @@ def op_delta2(B, g, m, d, c, A, benefit, other_m, fm=1.0, f=1.0):
     return (L["영업이익"][1] - L["영업이익"][0]) - pf - can
 
 
+def benefit_desc(bt: str, A: Assumptions) -> str:
+    """혜택 설명 — 체험행사는 현재 가정값(참가자·1인당 증분 총매출·운영비, 실적 보정 포함)으로 만듦."""
+    if bt != "체험행사":
+        return BENEFITS[bt]["설명"]
+    b = BENEFITS["체험행사"]
+    calib = abs(A.exp_per_person - b["구매전환율"] * b["참가객단가"] * b["파급배수"]) > 1e-9
+    return (f"체험 클래스(비할인형), 운영비 점포·월 {A.experience_cost * 1e4:,.0f}만 원, "
+            f"증가율 상한 = 참가자 {A.exp_participants:,.0f}명 × 1인당 증분 총매출 {A.exp_per_person * 1e4:,.0f}만 원"
+            + ("(실적 보정)" if calib else "") + " ÷ 상품군 월 총매출")
+
+
 def experience_cap(A: Assumptions, B: float) -> float:
     """체험행사 증가율 상한(캠페인 기간 기준) = 참가자 수 × 1인당 증분 총매출 ÷ 상품군 월 총매출.
     참가자는 행사 기간만큼, 기준 매출도 행사 기간만큼이라 기간과 무관."""
@@ -518,7 +529,7 @@ def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, al
     if alt["혜택유형"] != camp.benefit_type:
         fixes.append({"칸": "혜택 유형", "현재값": camp.benefit_type, "권장값": alt["혜택유형"],
                       "이유": f"{camp.benefit_type}(으)로는 정책 범위·증가율 상한" + (" · 판촉 예산" if A.promo_budget is not None else "")
-                              + f" 안에서 승인 가능한 안이 없음. {alt['혜택유형']}({BENEFITS[alt['혜택유형']]['설명']})로 전환"})
+                              + f" 안에서 승인 가능한 안이 없음. {alt['혜택유형']}({benefit_desc(alt['혜택유형'], A)})로 전환"})
     if abs(alt["할인율"] - camp.discount) > 1e-9:
         fixes.append({"칸": "할인율·혜택 비율", "현재값": camp.discount, "권장값": alt["할인율"], "이유": why})
     if abs(alt.get("기간", camp.weeks) - camp.weeks) > 1e-9:
@@ -594,11 +605,13 @@ def assumption_register(A: Assumptions) -> pd.DataFrame:
         ("앞당김 · 잠식", f"증분 순매출의 {A.pull_forward:.0%} · {A.cannibalization:.0%}", "다음 달 수요 감소 · 타 상품군 매출 이동", "팀 가정"),
         ("증가율 상한", f"일괄 {A.max_growth:.0%}, 상품군 상대변동성 × {A.z_k:g}, 반응계수 × 혜택률", "부풀린 기대치 방지", "팀 가정"),
         ("체험행사 증가율 상한", f"참가자 {A.exp_participants:,.0f}명 × 1인당 증분 총매출 {A.exp_per_person * 1e4:,.0f}만 원 ÷ 상품군 월 총매출",
-         "8회 × 20명, 구매 전환 50% × 객단가 40만 원 × 동반·재방문 파급 5배 — 근거 자료 없음", "팀 가정"),
+         "기본값: 8회 × 20명, 구매 전환 50% × 객단가 40만 원 × 동반·재방문 파급 5배 = 100만 원(근거 자료 없음)"
+         + ("" if abs(A.exp_per_person - BENEFITS["체험행사"]["구매전환율"] * BENEFITS["체험행사"]["참가객단가"] * BENEFITS["체험행사"]["파급배수"]) < 1e-9
+            else f" → 실적 입력으로 {A.exp_per_person * 1e4:,.0f}만 원 보정"), "팀 가정"),
     ]
     for k, v in BENEFITS.items():
         r = A.response.get(k, v["반응계수"])
-        rows.append((f"혜택 — {k}", v["설명"], ("반응계수 " + (f"{r:g}" if r is not None else "—") +
+        rows.append((f"혜택 — {k}", benefit_desc(k, A), ("반응계수 " + (f"{r:g}" if r is not None else "—") +
                      (f" (기본 {v['반응계수']:g}, 실적 보정)" if v["반응계수"] is not None and r != v["반응계수"] else "")),
                      "팀 가정"))
     return pd.DataFrame(rows, columns=["가정", "값", "근거", "출처 유형"])
