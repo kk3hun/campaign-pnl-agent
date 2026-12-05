@@ -558,6 +558,24 @@ def to_input(c: Campaign, weeks: int = 4) -> CampaignInput:
                          marketing_cost=c.마케팅비용_억원, weeks=w)
 
 
+def _dedupe_personas(results: list[dict]) -> None:
+    """동시 진행으로 두 상품군이 같은 페르소나 이름을 지었으면 뒤 상품군 이름을 기본 페르소나 이름으로 바꿈."""
+    seen: set[str] = set()
+    for r in results:
+        cat = r["target"]["대상상품군"]
+        name = r["rounds"][-1]["campaign"].가설페르소나.이름
+        if name in seen:
+            alt = PERSONA_LIB.get(cat, DEFAULT_PERSONA).이름
+            if alt in seen:
+                alt = f"{name}({cat})"
+            for rd in r["rounds"]:
+                c = rd["campaign"]
+                if c.가설페르소나.이름 == name:
+                    rd["campaign"] = type(c).model_validate_json(c.model_dump_json().replace(name, alt))
+            name = alt
+        seen.add(name)
+
+
 def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, max_rejections: int | None = None,
                  log=print, company: str = DEFAULT_COMPANY, client=None,
                  brief: MarketingBrief | None = None, focus: list[str] | None = None, model: str = MODEL) -> dict:
@@ -611,17 +629,11 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
 
     results = []
     used_names: set[str] = set()
-    for t in diag.targets:
+
+    def run_target(t: dict, A: Assumptions, budget_t: float | None, log: Callable) -> dict:
+        """상품군 하나의 ②마케터 ↔ ③재무팀 반려·수정 과정. 상품군끼리는 서로 기다릴 필요가 없음(예산 배분 제외)."""
         vol = t.get("상대변동성")
         rounds, prev, fixes = [], None, None
-        budget_t = None
-        if plan is not None:      # 남은 예산을 아직 처리 안 한 상품군들에 다시 배분 → 이 상품군 배정액(없으면 남는 금액) 안에서만
-            sub = allocate_budget(todo, replace(A_total, promo_budget=remaining), allowed, brief.weeks)
-            given = sub["배정"].get(t["대상상품군"], 0.0)
-            budget_t = given if given > 0 else max(remaining - sub["합계"], 0.0)
-            plan["배정"][t["대상상품군"]] = given
-            A = replace(A_total, promo_budget=budget_t)
-        todo = [x_ for x_ in todo if x_[0] != t["대상상품군"]]
 
         def simulate(inp: dict, _t=t, _vol=vol):
             w = min(max(float(inp.get("기간_주") or brief.weeks), 1 / 7), brief.weeks)
@@ -761,14 +773,38 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             concl = head
         else:
             concl = "허용한 혜택 유형 모두 손익 미달 → 캠페인 보류"
-        if plan is not None:       # 실제로 쓴 만큼만 차감 (덜 쓰면 남은 상품군이 씀)
-            used = final["eval"]["summary"]["판촉비"] if passed else 0.0
-            remaining = max(remaining - used, 0.0)
-            plan["배정"][t["대상상품군"]] = used
-            plan["합계"] = sum(plan["배정"].values())
-        results.append({"target": t, "rounds": rounds, "passed": passed, "needs_review": bool(out_fix and not passed),
-                        "배정예산": budget_t, "budget_best": budget_best, "budget_hold": budget_hold,
-                        "conclusion": concl})
+        return {"target": t, "rounds": rounds, "passed": passed, "needs_review": bool(out_fix and not passed),
+                "배정예산": budget_t, "budget_best": budget_best, "budget_hold": budget_hold, "conclusion": concl}
+
+    if llm is not None and plan is None and len(diag.targets) > 1:
+        # Claude 사용 + 예산 배분 없음 → 상품군별 과정을 동시에 진행(대기 시간 ≈ 가장 오래 걸리는 상품군 하나)
+        from concurrent.futures import ThreadPoolExecutor
+        bufs: list[list[str]] = [[] for _ in diag.targets]
+        with ThreadPoolExecutor(max_workers=len(diag.targets)) as ex:
+            futs = [ex.submit(run_target, t, A, None, bufs[i].append) for i, t in enumerate(diag.targets)]
+            results = [f.result() for f in futs]
+        for b in bufs:                       # 로그는 상품군 순서대로
+            for line in b:
+                log(line)
+        _dedupe_personas(results)
+    else:
+        # 판촉 예산이 있으면 앞 상품군이 실제로 쓴 금액을 빼고 다음 상품군에 배정해야 하므로 차례대로
+        for t in diag.targets:
+            budget_t, A_t = None, A
+            if plan is not None:      # 남은 예산을 아직 처리 안 한 상품군들에 다시 배분 → 이 상품군 배정액(없으면 남는 금액) 안에서만
+                sub = allocate_budget(todo, replace(A_total, promo_budget=remaining), allowed, brief.weeks)
+                given = sub["배정"].get(t["대상상품군"], 0.0)
+                budget_t = given if given > 0 else max(remaining - sub["합계"], 0.0)
+                plan["배정"][t["대상상품군"]] = given
+                A_t = replace(A_total, promo_budget=budget_t)
+            todo = [x_ for x_ in todo if x_[0] != t["대상상품군"]]
+            r = run_target(t, A_t, budget_t, log)
+            if plan is not None:       # 실제로 쓴 만큼만 차감 (덜 쓰면 남은 상품군이 씀)
+                used = r["rounds"][-1]["eval"]["summary"]["판촉비"] if r["passed"] else 0.0
+                remaining = max(remaining - used, 0.0)
+                plan["배정"][t["대상상품군"]] = used
+                plan["합계"] = sum(plan["배정"].values())
+            results.append(r)
     return {"mode": mode, "company": company, "diag_summary": d_out.전체요약, "results": results,
             "llm_log": llm.calls if llm else [], "fallbacks": fallbacks,
             "brief": asdict(brief), "focus": list(focus or []),
