@@ -53,17 +53,19 @@ def rounds_chart(results, w=7.4, h=2.9):
         rounds = r["rounds"]
         x = np.arange(len(rounds))
         g = [rr["eval"]["summary"]["기간증가율"] * 100 for rr in rounds]
-        gs = [min(rr["eval"]["summary"]["손익분기증가율"], 0.6) * 100 for rr in rounds]
-        ax.bar(x - 0.19, g, 0.38, color=BLUE, label="예상 증가율")
+        be = [rr["eval"]["summary"]["손익분기증가율"] for rr in rounds]
+        gs = [min(v, 0.6) * 100 for v in be]
+        ax.bar(x - 0.19, g, 0.38, color=BLUE, label="예상 매출증가율")
         ax.bar(x + 0.19, gs, 0.38, color=RED, label="손익분기 매출증가율")
-        for xi, a, b in zip(x, g, gs):
-            ax.text(xi - 0.19, a + 0.8, f"{a:.1f}", ha="center", fontsize=7.5)
-            ax.text(xi + 0.19, b + 0.8, f"{b:.1f}", ha="center", fontsize=7.5)
-        ax.set_xticks(x, [f"{rr['round']}안 · {benefit_label(rr['campaign'].혜택유형, rr['campaign'].할인율_퍼센트)}\n{'승인' if rr['eval']['verdict'] == '통과' else rr['eval']['verdict']}"
+        for xi, a, b, bv in zip(x, g, gs, be):
+            ax.text(xi - 0.19, a + 0.8, f"{a:.1f}%", ha="center", fontsize=7.5)
+            ax.text(xi + 0.19, b + 0.8, "달성 불가" if bv == float("inf") else f"{bv * 100:.1f}%", ha="center", fontsize=7.5)
+        ax.set_xticks(x, [f"{rr['round']}안 · {benefit_label(rr['campaign'].혜택유형, rr['campaign'].할인율_퍼센트).split('(')[0]}\n{'승인' if rr['eval']['verdict'] == '통과' else rr['eval']['verdict']}"
                           for rr in rounds], fontsize=8)
         ax.set_title(r["target"]["대상상품군"])
     axes[0][0].set_ylabel("%")
     axes[0][0].legend(fontsize=7.5, frameon=False, loc="upper right")
+    fig.suptitle("예상(파랑)이 손익분기(빨강)보다 높아야 2개월 증분 영업이익 ≥ 0", fontsize=8, color="#71717a", x=0.01, ha="left")
     fig.tight_layout()
     return fig
 

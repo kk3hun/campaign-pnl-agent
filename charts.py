@@ -98,13 +98,30 @@ def profit_waterfall(ev):
 
 
 def round_compare(rounds):
-    names = [f"{r['round']}안" for r in rounds]
+    """안별 예상 매출증가율 vs 손익분기 매출증가율. 예상이 손익분기보다 높아야 2개월 증분 영업이익 ≥ 0."""
+    from wording import benefit_label
+    names, g, be, be_txt = [], [], [], []
+    for r in rounds:
+        c, s = r["campaign"], r["eval"]["summary"]
+        ok = r["eval"]["verdict"] != "반려"
+        names.append(f"{r['round']}안 · {benefit_label(c.혜택유형, c.할인율_퍼센트).split('(')[0]}<br>"
+                     f"<b style='color:{GREEN if ok else RED}'>{'승인' if ok else '반려'}</b>")
+        g.append(s["기간증가율"] * 100)
+        b_ = s["손익분기증가율"]
+        be.append(min(b_, 1.0) * 100)
+        be_txt.append("달성 불가" if b_ == float("inf") else (f"{b_ * 100:.1f}%" if b_ <= 1.0 else f"{b_ * 100:.0f}%"))
     fig = go.Figure()
-    fig.add_trace(go.Bar(x=names, y=[r["eval"]["summary"]["기간증가율"] * 100 for r in rounds], name="예상 매출증가율", marker_color=BLUE))
-    fig.add_trace(go.Bar(x=names, y=[min(r["eval"]["summary"]["손익분기증가율"], 1.0) * 100 for r in rounds], name="손익분기 매출증가율",
-                         marker_color=RED))
-    fig.update_yaxes(title="%")
-    return _layout(fig, "반려 전·후: 예상 매출증가율 vs 손익분기 매출증가율", 320)
+    fig.add_trace(go.Bar(x=names, y=g, name="예상 매출증가율", marker_color=BLUE,
+                         text=[f"{v:.1f}%" if v < 10 else f"{v:.0f}%" for v in g], textposition="outside", cliponaxis=False))
+    fig.add_trace(go.Bar(x=names, y=be, name="손익분기 매출증가율", marker_color=RED,
+                         text=be_txt, textposition="outside", cliponaxis=False))
+    fig.update_traces(textfont=dict(size=12, color=INK))
+    fig.update_yaxes(title="%", rangemode="tozero")
+    fig.add_annotation(text="예상(파랑)이 손익분기(빨강)보다 높아야 2개월 증분 영업이익 ≥ 0", xref="paper", yref="paper",
+                       x=0, y=1.0, xanchor="left", yanchor="bottom", showarrow=False, font=dict(size=11.5, color="#71717a"))
+    fig = _layout(fig, "반려 전·후: 예상 매출증가율 vs 손익분기 매출증가율", 340)
+    fig.update_layout(margin=dict(l=8, r=8, t=74, b=8), legend=dict(y=1.08))
+    return fig
 
 
 def tornado(df):
