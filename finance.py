@@ -34,7 +34,9 @@ class Assumptions:
     shares: dict = field(default_factory=dict)          # 상품군 → 매출 비중(%)
     vat: float = FIN["vat"]
     dept_share: float = FIN["dept_share"]
-    marketing_cost: float = FIN["marketing_cost"]
+    marketing_cost: float | None = FIN["marketing_cost"]   # 확정 광고비. None = 상품군 규모·기간으로 자동 계산
+    ad_fixed: float = FIN["ad_fixed"]
+    ad_media_rate: float = FIN["ad_media_rate"]
     adv_rate: float = FIN["adv_rate"]
     card_ratio: float = FIN["card_ratio"]
     card_fee: float = FIN["card_fee"]
@@ -108,7 +110,7 @@ class CampaignInput:
     benefit_type: str       # config.BENEFITS 키
     discount: float         # 명목 할인율·혜택 비율 (0.10 = 10%)
     growth: float           # 예상 증가율: 정상가 환산 판매량 기준 (0.15 = 15%)
-    marketing_cost: float   # 캠페인 광고비(억원) — 하한은 FIN 기본값
+    marketing_cost: float   # 캠페인 광고비(억원) — 확정 광고비가 있을 때만 쓰임(그 값 미만이면 확정값). 자동 계산이면 무시
     weeks: float = 4        # 캠페인 기간(주, 1일 = 1/7주까지). growth는 '월 환산' 증가율, 혜택 비용은 캠페인 기간 매출에만 붙음
 
     @property
@@ -119,6 +121,18 @@ class CampaignInput:
     @property
     def treatment(self):
         return BENEFITS.get(self.benefit_type, BENEFITS["공동판촉할인"])["처리"]
+
+
+# ── 캠페인 광고비 ─────────────────────────────────────────────
+def ad_cost(c, B, f, A: Assumptions):
+    """캠페인 광고비(억원). c가 있으면 담당자 확정값 그대로,
+    없으면 제작비(고정) + 상품군 월 총매출 × 매체비율 × 기간 비율(4주 = 1) — 큰 상품군·긴 캠페인일수록 많이 듦."""
+    return c if c is not None else A.ad_fixed + B * A.ad_media_rate * f
+
+
+def campaign_ad(camp: CampaignInput, A: Assumptions):
+    """엔진에 넘길 c. 확정 광고비가 있으면 그 값(캠페인 입력이 더 크면 그 값 — 0억으로 비용을 지울 수 없음), 없으면 None(자동 계산)."""
+    return None if A.marketing_cost is None else max(camp.marketing_cost or 0.0, A.marketing_cost)
 
 
 # ── 손익 계산 (numpy 배열도 받음) ─────────────────────────────────
@@ -140,7 +154,7 @@ def pnl_lines(B, g, m, d, c, A: Assumptions, benefit: str, fm=1.0, f=1.0):
         ns1 = gross1 / A.vat
         prod1 = ns1 * m
         ded1 = (B * (f + g) / A.vat) * d * A.factors.get(benefit, sp["계수"]) * fm * sp["백화점부담"]
-    adv0, adv1 = ns0 * A.adv_rate, ns1 * A.adv_rate + c
+    adv0, adv1 = ns0 * A.adv_rate, ns1 * A.adv_rate + ad_cost(c, B, f, A)
     fee0, fee1 = ns0 * A.fee_rate, ns1 * A.fee_rate
     dep1 = A.dep_month(benefit)
     sp0, sp1 = prod0, prod1 - ded1
@@ -157,7 +171,7 @@ def promo_spend(B, g, m, d, c, A: Assumptions, benefit: str, f=1.0) -> dict:
     ded = float(L["매출차감액"][1])
     share = (float(B * (f + g) * (1 - d) / A.vat * (m - applied_mg(m, d, A.dept_share)))
              if BENEFITS[benefit]["처리"] == "M/G조정" else 0.0)
-    out = {"매출차감액": ded, "공동판촉 분담액": share, "캠페인 광고비": float(c), "투자비(총액)": float(A.invest)}
+    out = {"매출차감액": ded, "공동판촉 분담액": share, "캠페인 광고비": float(ad_cost(c, B, f, A)), "투자비(총액)": float(A.invest)}
     out["합계"] = sum(out.values())
     return out
 
@@ -320,7 +334,7 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
              allowed: list[str] | None = None) -> dict:
     cat, bt = camp.category, camp.benefit_type
     B = A.base_for(cat)
-    c = max(camp.marketing_cost, A.marketing_cost)     # ① 광고비 하한: 0억으로 비용을 지울 수 없음
+    c = campaign_ad(camp, A)                           # ① 광고비: 확정값 또는 상품군 규모·기간으로 자동 계산(마케터가 못 바꿈)
     m = A.margins.get(cat, 0.2)
     om = A.other_margin(cat)
     g, fr = camp.growth, camp.frac
@@ -346,7 +360,7 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
         "영업이익률_전": L["영업이익"][0] / L["순매출"][0], "영업이익률_후": float(L["영업이익"][1] / L["순매출"][1]),
         "손익분기증가율": op_breakeven(B, m, d, c, A, bt, om, fr), "필요MG": op_required_mg(B, g, d, c, A, bt, om, fr),
         "캠페인기간_주": camp.weeks, "기간증가율": gp,
-        "증가율상한": min(caps.values()), "상한내역": caps, "처리": camp.treatment, "광고비": c,
+        "증가율상한": min(caps.values()), "상한내역": caps, "처리": camp.treatment, "광고비": float(ad_cost(c, B, fr, A)),
         "흑자확률": sim["흑자확률"], "결론": _conclusion(L, pf, can),
         "판촉비": spend["합계"], "판촉비내역": spend, "판촉예산": A.promo_budget,
     }
@@ -360,7 +374,8 @@ def evaluate(camp: CampaignInput, A: Assumptions, rel_volatility: float | None =
     verdict = "통과" if all(x["통과"] for x in checks) else "반려"
     summary["위험주의"] = verdict == "통과" and summary["흑자확률"] < FIN["risk_warn"]
     fixes = recommend_fixes(camp, A, rel_volatility, allowed) if verdict == "반려" else []
-    return {"campaign": asdict(camp) | {"마진율": m, "적용MG": amg, "처리": camp.treatment, "광고비": c},
+    return {"campaign": asdict(camp) | {"marketing_cost": summary["광고비"], "마진율": m, "적용MG": amg, "처리": camp.treatment,
+                                        "광고비": summary["광고비"]},
             "verdict": verdict, "checks": checks, "fixes": fixes, "pnl": pnl_table(L, _comments(L, camp, m, amg)),
             "lines": L, "summary": summary, "sim": sim,
             "margin_adjust": margin_adjust_table(m, A.dept_share) if camp.treatment == "M/G조정" else None}
@@ -375,7 +390,7 @@ def simulate(camp: CampaignInput, A: Assumptions, rel_volatility=None, runs=None
     cat, bt = camp.category, camp.benefit_type
     B, m0, om = A.base_for(cat), A.margins.get(cat, 0.2), A.other_margin(cat)
     d = camp.discount
-    c = max(camp.marketing_cost, A.marketing_cost)
+    c = campaign_ad(camp, A)
     g = rng.normal(camp.growth, max(abs(camp.growth) * S["growth_cv"], 0.005), n).clip(-0.05, None)
     m = rng.normal(m0, S["margin_sd"], n).clip(0.01, None)
     fm = rng.uniform(1 - S["factor_spread"], 1 + S["factor_spread"], n)
@@ -389,7 +404,7 @@ def tornado(camp: CampaignInput, A: Assumptions) -> pd.DataFrame:
     cat, bt = camp.category, camp.benefit_type
     B, m, om = A.base_for(cat), A.margins.get(cat, 0.2), A.other_margin(cat)
     d = camp.discount
-    c = max(camp.marketing_cost, A.marketing_cost)
+    c = float(ad_cost(campaign_ad(camp, A), B, camp.frac, A))
     base = dict(B=B, g=camp.growth, m=m, d=d, c=c, fm=1.0)
 
     def run(A_=A, **kw):
@@ -427,7 +442,7 @@ def period_label(weeks: float) -> str:
 def _candidates(camp: CampaignInput, A: Assumptions, rel_volatility, types: list[str], need_profit: bool, need_budget: bool) -> list[dict]:
     cat = camp.category
     B, m, om = A.base_for(cat), A.margins.get(cat, 0.2), A.other_margin(cat)
-    c = max(camp.marketing_cost, A.marketing_cost)
+    c = campaign_ad(camp, A)
     grid = np.round(np.arange(A.discount_min, A.discount_max + 1e-9, 0.005), 4)
     out = []
 
@@ -489,7 +504,7 @@ def least_loss(camp: CampaignInput, A: Assumptions, rel_volatility=None, allowed
 def _need_budget(camp: CampaignInput, A: Assumptions, alt: dict) -> float:
     B_, m_ = A.base_for(camp.category), A.margins.get(camp.category, 0.2)
     fr = alt.get("기간", 4) / 4
-    return promo_spend(B_, alt["증가율"] * fr, m_, alt["할인율"], max(camp.marketing_cost, A.marketing_cost), A, alt["혜택유형"], fr)["합계"]
+    return promo_spend(B_, alt["증가율"] * fr, m_, alt["할인율"], campaign_ad(camp, A), A, alt["혜택유형"], fr)["합계"]
 
 
 def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, allowed: list[str] | None = None) -> list[dict]:
@@ -521,7 +536,7 @@ def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, al
             allc = _candidates(camp, A, rel_volatility, list(allowed or BENEFITS), need_profit=False, need_budget=False)
             B_, m_ = A.base_for(camp.category), A.margins.get(camp.category, 0.2)
             for x in allc:                   # 하루(1/7주)만 해도 드는 판촉비 — 실제 최소 금액
-                x["판촉비"] = promo_spend(B_, x["증가율"] / 28, m_, x["할인율"], max(camp.marketing_cost, A.marketing_cost),
+                x["판촉비"] = promo_spend(B_, x["증가율"] / 28, m_, x["할인율"], campaign_ad(camp, A),
                                         A, x["혜택유형"], 1 / 28)["합계"]
                 x["기간"] = 1 / 7
             mn = min(allc, key=lambda x: x["판촉비"]) if allc else None
@@ -534,7 +549,7 @@ def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, al
         return [{"칸": "실행 여부", "현재값": camp.benefit_type, "권장값": "캠페인 보류", "이유": why, "예산내최선안": ll}]
     B_, m_ = A.base_for(camp.category), A.margins.get(camp.category, 0.2)
     sp_now = promo_spend(B_, camp.growth, m_, camp.discount,
-                         max(camp.marketing_cost, A.marketing_cost), A, camp.benefit_type, camp.frac)["합계"]
+                         campaign_ad(camp, A), A, camp.benefit_type, camp.frac)["합계"]
     why = (f"예상 증가율이 상한({', '.join(over)})을 넘음. " if over else "2개월 영업이익이 감소. ")
     if not within_budget(sp_now, A):
         why = f"판촉비 {eok(sp_now, 1)}이 예산 {eok(A.promo_budget, 1)} 초과. " + why
@@ -565,7 +580,7 @@ def allocate_budget(targets: list[tuple[str, float | None]], A: Assumptions, all
     total = A.promo_budget
     opts = []
     for cat, vol in targets:
-        probe = CampaignInput("배분", cat, (allowed or list(BENEFITS))[0], 0.0, 0.0, A.marketing_cost, weeks=weeks)
+        probe = CampaignInput("배분", cat, (allowed or list(BENEFITS))[0], 0.0, 0.0, 0.0, weeks=weeks)
         obj = "영업이익_2개월"
         cands = sorted(_candidates(probe, A, vol, list(allowed or BENEFITS), need_profit=True, need_budget=True),
                        key=lambda x: (x["판촉비"], -x[obj]))
@@ -662,7 +677,10 @@ def assumption_register(A: Assumptions) -> pd.DataFrame:
          f"3사 57개 점포 2025 상반기 매출 17조 6,215억(언론 집계) × 2 ÷ 12 ÷ {STORE_COUNT}개 점포 = 3사 평균 점포. 실제 점포 매출로 바꿀 수 있음", "공개 자료"),
         ("순매출", f"총매출 ÷ {A.vat}", "VAT 제외", "회계 기준"),
         ("공동판촉 분담률", f"{A.dept_share:.0%}", "대규모유통업법: 판촉비 납품업체 부담 50% 이하 → 적용 M/G로 조정", "법규"),
-        ("광고판촉비", f"순매출 × {A.adv_rate:.1%} + 캠페인 광고비 {A.marketing_cost * 1e4:,.0f}만 원(점포 기준 하한, 마케팅팀 변경 불가)", "점포 광고판촉비 비율", "팀 가정"),
+        ("광고판촉비", f"순매출 × {A.adv_rate:.1%} + 캠페인 광고비", "점포 광고판촉비 비율", "팀 가정"),
+        ("캠페인 광고비", (f"확정 {A.marketing_cost * 1e4:,.0f}만 원" if A.marketing_cost is not None else
+                       f"제작비 {A.ad_fixed * 1e4:,.0f}만 원 + 상품군 월 총매출 × {A.ad_media_rate:.2%} × 기간 비율(4주 = 1)"),
+         "제작비(POP·소재)는 고정, 매체·발송비는 상품군 규모와 기간에 비례. 마케팅팀 변경 불가", "팀 가정"),
         ("지급수수료", f"순매출 × {A.card_ratio:.0%} × {A.card_fee:.0%}", "카드 결제 비중 × 카드수수료율", "팀 가정"),
         ("앞당김 · 잠식", f"증분 순매출의 {A.pull_forward:.0%} · {A.cannibalization:.0%}", "다음 달 수요 감소 · 타 상품군 매출 이동", "팀 가정"),
         ("증가율 상한", f"일괄 {A.max_growth:.0%}, 상품군 상대변동성 × {A.z_k:g}, 반응계수 × 혜택률", "부풀린 기대치 방지", "팀 가정"),

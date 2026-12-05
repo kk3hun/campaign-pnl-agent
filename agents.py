@@ -7,7 +7,7 @@
                         (판정은 코드가 다시 계산. AI가 숫자를 바꾸거나 판정을 뒤집을 수 없음)
 
 입력 규칙(마케터가 숫자로 통과를 만들어 내지 못하게 코드에서 강제):
-    - 캠페인 광고비는 기본값으로 고정(0억으로 비용을 지울 수 없음)
+    - 캠페인 광고비는 상품군 규모·기간으로 자동 계산하거나 담당자 확정값 사용(0억으로 비용을 지울 수 없음)
     - 할인율은 정책 범위 3~10%
     - 재제안 시 예상 증가율은 직전 안보다 올릴 수 없음
     - 알림 문구는 90자 이내(넘으면 다시 쓰게 하고, 그래도 넘으면 잘라 냄)
@@ -31,7 +31,7 @@ from wording import benefit_label, eok
 from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
 from diagnosis import Diagnosis
 from config import FIN as _FIN
-from finance import (Assumptions, CampaignInput, allocate_budget, evaluate, growth_caps, period_label, summarize_for_llm,
+from finance import (Assumptions, CampaignInput, ad_cost, allocate_budget, evaluate, growth_caps, period_label, summarize_for_llm,
                      tipping_text)
 
 BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트"]
@@ -76,7 +76,7 @@ class Campaign(BaseModel):
     혜택내용: str = Field(default="", description="고객이 실제로 받는 혜택을 한 줄로(예: 50만 원 이상 구매 시 3만 원 상품권)")
     할인율_퍼센트: float = Field(description="명목 할인율·혜택 비율(%), 3~10. 사은품·포인트도 매출 대비 비용률로 환산")
     예상매출증가율_퍼센트: float = Field(description="캠페인을 안 했을 때 대비 판매량 증가율(%)")
-    마케팅비용_억원: float = Field(description="캠페인 광고비. 코드에서 기본값으로 고정됨")
+    마케팅비용_억원: float = Field(description="캠페인 광고비. 코드가 상품군 규모·기간 기준으로 정함")
     기간: str
     채널: str
     문구: str = Field(description="알림톡·앱 푸시 문구, 90자 이내, 백화점다운 톤")
@@ -244,7 +244,7 @@ SYS_MKT = """너는 {company} 마케팅팀 담당자다. 멤버십 포인트는 
 - 판촉 예산 한도가 있으면 판촉비(매출차감액 + 공동판촉 분담액 + 광고비)가 예산 안인 안만 제출한다. simulate_campaign 결과의 '판촉비'를 확인한다.
 - '혜택내용'에 고객이 받는 혜택을 한 줄로 구체적으로 쓴다. 사은품·포인트도 매출 대비 비용률로 바꿔 할인율(%)에 넣는다.
 - 할인율 3~10%. 예상 증가율은 현실적으로 잡고 부풀리지 않는다. 예상 증가율은 세 상한(일괄 20%, 상품군 변동성×2, 혜택 반응계수×혜택률) 이하여야 하며 simulate_campaign 결과의 '증가율상한'을 참고한다.
-- 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
+- 캠페인 광고비는 상품군 규모·기간 기준(또는 담당자 확정값)으로 시스템이 정하므로 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
 - 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중하고 세련된 톤. 과장 표현과 느낌표 남발 금지. 문구는 '[{company}]'로 시작하고, 회사 이름은 본문에서도 '{company}' 그대로 쓴다(순서·띄어쓰기 바꾸지 않음).
 - 페르소나 이름은 상품군마다 다르게 짓는다. 입력에 '이미 쓴 페르소나 이름'이 있으면 그 이름은 쓰지 않는다.
 - '근거'에 이 안을 고른 이유를 1~2문장으로 쓴다(진단 원인과 simulate_campaign 결과를 인용).
@@ -305,9 +305,11 @@ def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions,
             keep = keep or brief.channels[:2]
             notes.append(f"채널 {c.채널} → {'·'.join(keep)}(허용 목록만)")
             c.채널 = "·".join(keep)
-    fixed = A.marketing_cost
-    if abs(c.마케팅비용_억원 - fixed) > 1e-9:
-        notes.append(f"광고비 {eok(c.마케팅비용_억원, None)} → 기준 {eok(fixed, None)}(고정)")
+    wk = min(max(float(c.기간_주 or (brief.weeks if brief is not None else 4)), 1 / 7), 4)
+    fixed = round(float(ad_cost(A.marketing_cost, A.base_for(c.대상상품군), wk / 4, A)), 6)
+    if abs(c.마케팅비용_억원 - fixed) > 1e-6:
+        notes.append(f"광고비 {eok(c.마케팅비용_억원, None)} → 기준 {eok(fixed, None)}"
+                     + ("(확정)" if A.marketing_cost is not None else "(상품군 규모·기간 기준)"))
         c.마케팅비용_억원 = fixed
     lo, hi = A.discount_min * 100, A.discount_max * 100
     if not lo <= c.할인율_퍼센트 <= hi:
@@ -491,7 +493,7 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
             stp=STP(세분화=seg, 타깃=tgt, 타깃이유=_target_reason(cat, aim), 포지셔닝=pos +
                     (f" · {b.brands}" if b.brands else "")),
             가설페르소나=persona, 혜택유형=bt, 혜택내용=_benefit_detail(cat, aim, bt, d), 할인율_퍼센트=d, 예상매출증가율_퍼센트=15.0,
-            마케팅비용_억원=b.ad_budget, 기간=("1개월" if b.weeks == 4 else f"{b.weeks}주"), 채널="·".join(b.channels[:2]),
+            마케팅비용_억원=b.ad_budget or 0.0, 기간=("1개월" if b.weeks == 4 else f"{b.weeks}주"), 채널="·".join(b.channels[:2]),
             문구=_copy(company, cat, aim, bt, d, brief), 진단과의차이=gap_note,
             근거=f"진단 원인이 {cause}라 {direction.split(' — ')[-1]} 방향. 손익 계산 없이 흔히 내는 '할인 10%' 안을 1차안으로 냄")
     new = prev.model_copy(deep=True)
@@ -582,7 +584,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
     max_rej = FIN["max_rejections"] if max_rejections is None else max_rejections
     brief = brief or MarketingBrief()
     allowed = brief.allowed_benefits
-    if abs(brief.ad_budget - A.marketing_cost) > 1e-9:      # 사람이 정한 광고비만 반영(AI는 못 바꿈)
+    if brief.ad_budget is not None:                          # 사람이 확정한 광고비만 반영(AI는 못 바꿈). 없으면 자동 계산
         A = replace(A, marketing_cost=brief.ad_budget)
     if brief.partner_share is not None:                      # 협력사와 협의된 분담률이 있으면 이 캠페인에만
         A = replace(A, dept_share=brief.partner_share)
@@ -638,7 +640,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
         def simulate(inp: dict, _t=t, _vol=vol):
             w = min(max(float(inp.get("기간_주") or brief.weeks), 1 / 7), brief.weeks)
             ci = CampaignInput("시뮬레이션", _t["대상상품군"], inp["혜택유형"], float(inp["할인율_퍼센트"]) / 100,
-                               float(inp["예상매출증가율_퍼센트"]) / 100 * w / 4, A.marketing_cost, weeks=w)
+                               float(inp["예상매출증가율_퍼센트"]) / 100 * w / 4, 0.0, weeks=w)
             ev = evaluate(ci, A, _vol, simulate_runs=300, allowed=allowed)
             s = ev["summary"]
             return {"판정": ev["verdict"], "2개월증분영업이익_억": round(s["증분영업이익_2개월"], 2),

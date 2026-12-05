@@ -11,7 +11,7 @@ from config import BENEFITS, FIN, MKT_DEFAULTS, MKT_GOAL_CAUSE
 FIELD_NAMES = {"goal": "캠페인 목표", "target_growth": "목표 매출 신장률(%)", "ages": "타깃 연령대", "grades": "타깃 고객 등급",
                "gender": "성별", "start_month": "캠페인 시작 월", "season": "연계 시즌·이슈", "weeks": "캠페인 기간(주)",
                "channels": "사용할 수 있는 채널", "allowed_benefits": "쓸 수 있는 혜택 유형", "partner_share": "협력사 협의 분담률",
-               "promo_budget": "판촉 예산 · 전체 합계(억원)", "brands": "참여 브랜드·연계 MD", "must_words": "꼭 넣을 말", "banned_words": "쓰지 말 말", "ad_budget": "확정 광고비(억원)",
+               "promo_budget": "판촉 예산 · 전체 합계(억원)", "brands": "참여 브랜드·연계 MD", "must_words": "꼭 넣을 말", "banned_words": "쓰지 말 말", "ad_budget": "확정 광고비",
                "prev_promo": "전년 동월 사은·에누리 실적(억원)"}
 
 
@@ -36,7 +36,7 @@ class MarketingBrief:
     brands: str = ""
     must_words: str = ""
     banned_words: str = ""
-    ad_budget: float = FIN["marketing_cost"]
+    ad_budget: float | None = FIN["marketing_cost"]   # 확정 광고비. None = 상품군 규모·기간으로 자동 계산
     prev_promo: float | None = None     # 전년 동월 사은·에누리 비용 실적(억원, 당사 부담) — 있으면 전년 대비 증감 표시
 
     def __post_init__(self):
@@ -103,7 +103,7 @@ class MarketingBrief:
             p["꼭 넣을 말"] = self.must
         if self.banned:
             p["쓰지 말 말"] = self.banned
-        p["확정 광고비(억원)"] = self.ad_budget
+        p["캠페인 광고비"] = (f"확정 {self.ad_budget:g}억원" if self.ad_budget is not None else "상품군 규모·기간 기준 자동 계산(시스템이 정함)")
         if self.promo_budget is not None:
             p["판촉 예산 한도(억원)"] = (f"전체 {self.promo_budget:g} — 상품군별 배정은 시스템이 정함. 이 상품군의 배정액 안에서 "
                                    "판촉비(매출차감액 + 공동판촉 분담액 + 광고비)가 들어오는 안만 제출")

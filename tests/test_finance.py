@@ -6,6 +6,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from dataclasses import replace  # noqa: E402
+
 import pandas as pd  # noqa: E402
 
 import calibration  # noqa: E402
@@ -70,10 +72,24 @@ def _camp(**kw):
 
 def test_marketing_cost_cannot_be_zero():
     _, _, A, vol = setup()
+    from finance import ad_cost
+    auto = ad_cost(None, A.base_for("잡화"), 1.0, A)                                    # 잡화 4주 ≈ 500만 원
     c, notes = enforce_rules(_camp(마케팅비용_억원=0.0), None, A)
-    assert c.마케팅비용_억원 == A.marketing_cost and notes
+    assert approx(c.마케팅비용_억원, auto, 1e-6) and notes and approx(auto, 0.05, 0.001)
     ev = evaluate(CampaignInput("t", "잡화", "사은행사", 0.03, 0.05, 0.0), A, vol["잡화"])
-    assert ev["summary"]["광고비"] == A.marketing_cost                                # 엔진도 하한 적용
+    assert approx(ev["summary"]["광고비"], auto, 1e-9)                                  # 엔진도 0억을 무시
+    ev = evaluate(CampaignInput("t", "잡화", "사은행사", 0.03, 0.05, 0.0), replace(A, marketing_cost=0.08), vol["잡화"])
+    assert ev["summary"]["광고비"] == 0.08                                              # 확정 광고비는 그대로
+
+
+def test_ad_cost_scales_with_category_size_and_period():
+    from finance import promo_spend
+    _, _, A, _ = setup()
+    B_j, B_l, m = A.base_for("잡화"), A.base_for("해외유명브랜드"), A.margins["잡화"]
+    ad = lambda B, f: promo_spend(B, 0.0, m, 0.03, None, A, "사은행사", f)["캠페인 광고비"]  # noqa: E731
+    assert ad(B_l, 1.0) > ad(B_j, 1.0) * 2                                             # 큰 상품군일수록 많이
+    assert approx(ad(B_j, 1 / 28) - A.ad_fixed, (ad(B_j, 1.0) - A.ad_fixed) / 28, 1e-9)  # 매체비는 기간에 비례
+    assert ad(B_j, 1 / 28) >= A.ad_fixed                                                # 제작비는 하루짜리도 듦
 
 
 def test_growth_just_below_20_is_still_capped():
@@ -206,7 +222,10 @@ def test_mock_llm_full_loop_with_tools_and_rules():
         assert r["rounds"][0]["campaign"].혜택유형 == "공동판촉할인"          # 1차안은 도구 없이
         for x in r["rounds"][1:]:                                            # 재제안은 도구로 낸 안 + 입력 규칙
             c = x["campaign"]
-            assert c.마케팅비용_억원 == A.marketing_cost and c.할인율_퍼센트 == 3.0 and len(c.문구) <= 90
+            from finance import ad_cost
+            wk = min(max(float(c.기간_주 or 4), 1 / 7), 4)
+            assert approx(c.마케팅비용_억원, ad_cost(None, A.base_for(c.대상상품군), wk / 4, A), 1e-6)
+            assert c.할인율_퍼센트 == 3.0 and len(c.문구) <= 90
     assert any(x["단계"].startswith("마케팅팀(도구") for x in out["llm_log"])
 
 
@@ -308,7 +327,7 @@ def test_company_name_and_cfo_units():
     from agents import normalize_company
     from finance import summarize_for_llm
     assert normalize_company("[A백화점] 기획전, A 백화점에서 만나보세요.", "백화점 A") == "[백화점 A] 기획전, 백화점 A에서 만나보세요."
-    ev = evaluate(CampaignInput("x", "잡화", "사은행사", 0.055, 0.08, 0.05), Assumptions(), 2.1)
+    ev = evaluate(CampaignInput("x", "잡화", "사은행사", 0.055, 0.08, 0.05), Assumptions(marketing_cost=0.05), 2.1)
     s = summarize_for_llm(ev)
     assert s["캠페인"]["할인율"] == "5.50%" and s["캠페인"]["캠페인광고비"] == "500만 원"
     assert "앞당김" not in str(s) and s["요약"]["증가율상한"].endswith("%")
@@ -446,7 +465,7 @@ def test_short_campaign_costs_only_campaign_period():
     full = promo_spend(B, 0.0, m, 0.03, A.marketing_cost, A, "사은행사", 1.0)
     half = promo_spend(B, 0.0, m, 0.03, A.marketing_cost, A, "사은행사", 0.5)
     assert approx(half["매출차감액"], full["매출차감액"] / 2, 1e-9)       # 2주면 사은품 비용도 절반
-    assert half["캠페인 광고비"] == full["캠페인 광고비"]                     # 광고비는 고정
+    assert approx(half["캠페인 광고비"] - A.ad_fixed, (full["캠페인 광고비"] - A.ad_fixed) / 2, 1e-9)   # 매체비만 기간 비례
 
 
 def test_alternatives_respect_budget_and_period():
@@ -551,10 +570,10 @@ def test_risk_caution_keeps_verdict_and_tipping_points_are_exact():
     assert tipping_text(v).startswith("다음 중 하나만 바뀌어도 손실")
     B, m, om = A.base_for("잡화"), A.margins["잡화"], A.other_margin("잡화")
     tp = {r["항목"]: r["전환점"] for r in v["전환점"]}
-    assert abs(float(op_delta2(B, 0.0648, m, 0.03, 0.05, replace(A, pull_forward=tp["수요 선점률"]), "사은행사", om))) < 1e-9
-    assert abs(float(op_delta2(B, 0.0648, m, 0.03, 0.05, replace(A, cannibalization=tp["타 상품군 잠식률"]), "사은행사", om))) < 1e-9
+    assert abs(float(op_delta2(B, 0.0648, m, 0.03, None, replace(A, pull_forward=tp["수요 선점률"]), "사은행사", om))) < 1e-9
+    assert abs(float(op_delta2(B, 0.0648, m, 0.03, None, replace(A, cannibalization=tp["타 상품군 잠식률"]), "사은행사", om))) < 1e-9
     fm = tp["사은품 원가율"] / A.factors["사은행사"]
-    assert abs(float(op_delta2(B, 0.0648, m, 0.03, 0.05, A, "사은행사", om, fm=fm))) < 1e-9
+    assert abs(float(op_delta2(B, 0.0648, m, 0.03, None, A, "사은행사", om, fm=fm))) < 1e-9
     # 반려안에는 위험 주의를 붙이지 않음
     ev2 = evaluate(CampaignInput("t", "가정용품", "사은행사", 0.03, 0.0648, 0.05), A, vol["가정용품"])
     assert ev2["verdict"] == "반려" and not ev2["summary"]["위험주의"]

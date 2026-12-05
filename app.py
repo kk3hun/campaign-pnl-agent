@@ -216,7 +216,7 @@ with st.sidebar:
         s = st.slider("공동판촉 백화점 분담률(s)", 0.0, 1.0, FIN["dept_share"], 0.05,
                       help="할인 차액 중 백화점이 부담하는 비율. 대규모유통업법상 납품업체 부담은 50% 이하")
         adv = st.slider("광고판촉비율 (순매출 대비)", 0.0, 0.08, FIN["adv_rate"], 0.001, format="%.3f",
-                        help=f"광고판촉비 = 순매출 × 비율 + 캠페인 광고비 {eok(FIN['marketing_cost'], None)}(고정, 마케팅팀 에이전트 변경 불가)")
+                        help="광고판촉비 = 순매출 × 비율 + 캠페인 광고비(제작비 150만 원 + 상품군 월 총매출 × 0.07% × 기간 비율, 마케팅팀 에이전트 변경 불가)")
         cfee = st.slider("카드수수료율 (카드결제 비중 80%)", 0.0, 0.04, FIN["card_fee"], 0.001, format="%.3f",
                          help="지급수수료 = 순매출 × 카드결제 비중 80% × 카드수수료율")
         inv_ = st.number_input("캠페인 시설 투자비 (억원, 5년 정액상각)", 0.0, 5.0, FIN["invest"], 0.05, help="감가상각비 = 투자비 ÷ 5년 ÷ 12 (월)")
@@ -280,8 +280,9 @@ with mkt_box:
         brands = st.text_input("참여 브랜드·연계 MD", "", placeholder="예: 신규 입점 브랜드, 팝업")
         must = st.text_input("꼭 넣을 말", "", placeholder="쉼표로 구분")
         banned = st.text_input("쓰지 말 말", "", placeholder="쉼표로 구분 — 문구에서 자동 삭제", help="고객용 알림 문구에서 자동 삭제")
-        ad = st.number_input("확정 광고비(억원)", 0.0, 5.0, float(FIN["marketing_cost"]), 0.01,
-                             help="담당자가 확정한 예산만 반영. 에이전트는 변경 불가")
+        ad_man = st.number_input("확정 광고비(만 원)", 0, 50000, None, 50, placeholder="비우면 자동 계산",
+                                 help="비워 두면 상품군·기간마다 자동 계산: 제작비 150만 원 + 상품군 월 총매출 × 0.07% × 기간 비율"
+                                      "(예: 잡화 4주 500만 원, 1일 한정 163만 원). 값을 넣으면 모든 상품군에 그 금액을 그대로 적용. 에이전트는 변경 불가")
         has_prev = st.toggle("전년 동월 사은·에누리 실적 입력", value=False,
                              help="입력하면 이번 승인안의 사은·에누리 비용(당사 부담 기준)을 전년 대비로 표시")
         prev_promo = (st.number_input("전년 동월 사은·에누리 실적(억원)", 0.0, 50.0, 0.4, 0.05,
@@ -296,7 +297,7 @@ with mkt_box:
 brief = MarketingBrief(goal=goal, target_growth=tgrow, ages=ages, grades=grades, gender=gender,
                        start_month="" if start == months_opt[0] else start, season=season, weeks=weeks,
                        channels=channels or ["알림톡", "앱 푸시"], allowed_benefits=benefits or list(BENEFITS),
-                       partner_share=pshare, brands=brands, must_words=must, banned_words=banned, ad_budget=ad,
+                       partner_share=pshare, brands=brands, must_words=must, banned_words=banned, ad_budget=(ad_man / 1e4 if ad_man is not None else None),
                        promo_budget=pbudget, prev_promo=prev_promo)
 need_focus = pick_mode == "담당 상품군 지정" and not focus
 diag = run_diagnosis(data, focus=focus or None)
@@ -683,10 +684,12 @@ with tabs[2]:
         g = c2.slider("예상 매출증가율(%)", 0.0, 100.0, 15.0, 0.5, help="캠페인 기간 동안의 증가율") / 100
         sim_w = c3.select_slider("캠페인 기간", MKT_WEEKS, value=brief.weeks, format_func=lambda w: f"{w}주",
                                  help="혜택 비용은 캠페인 기간 매출에만 발생. 손익은 월 단위로 환산")
-        cost = c3.number_input("캠페인 광고비(억원)", 0.0, 5.0, FIN["marketing_cost"], 0.01, help="기준값 미만이면 기준값 적용")
+        cost_man = c3.number_input("캠페인 광고비(만 원)", 0, 50000, (round(brief.ad_budget * 1e4) if brief.ad_budget is not None else None), 50,
+                                   placeholder="비우면 자동 계산", help="비워 두면 제작비 150만 원 + 상품군 월 총매출 × 0.07% × 기간 비율")
+        cost = cost_man / 1e4 if cost_man is not None else None
         vol = float(diag.table.set_index("상품군").loc[cat, "상대변동성"])
-        ci = CampaignInput("시뮬레이션", cat, bt, d, g * sim_w / 4, cost, weeks=sim_w)
-        sev = evaluate(ci, replace(A, promo_budget=brief.promo_budget), vol)
+        ci = CampaignInput("시뮬레이션", cat, bt, d, g * sim_w / 4, cost or 0.0, weeks=sim_w)
+        sev = evaluate(ci, replace(A, promo_budget=brief.promo_budget, marketing_cost=cost), vol)
         sv = sev["summary"]
         st.markdown(f'<div class="lead">{badge(sev["verdict"])}&nbsp; 흑자 확률 {sv["흑자확률"]:.0%}</div>', unsafe_allow_html=True)
         k = st.columns(3)
