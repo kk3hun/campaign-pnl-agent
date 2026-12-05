@@ -113,16 +113,10 @@ def test_cfo_alternatives_maximize_profit():
     _, _, A, vol = setup()
     alt_h = best_alternative(CampaignInput("t", "가정용품", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["가정용품"])
     alt_j = best_alternative(CampaignInput("t", "잡화", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["잡화"])
-    assert alt_h["혜택유형"] == "체험행사"                         # 저마진: 할인형 대안 없음 → 비할인형(운영비 500만 원)
-    assert alt_j["혜택유형"] == "체험행사"                         # 혜택 순서와 무관하게 2개월 이익이 가장 큰 안
-    only = best_alternative(CampaignInput("t", "잡화", "공동판촉할인", 0.10, 0.15, A.marketing_cost), A, vol["잡화"],
-                            ["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트"])
-    assert only["혜택유형"] == "사은행사" and only["영업이익_2개월"] < alt_j["영업이익_2개월"]   # 체험행사를 빼면 사은행사
-    ev = evaluate(CampaignInput("t", "가정용품", "체험행사", 0.0, alt_h["증가율"], A.marketing_cost), A, vol["가정용품"])
-    assert ev["verdict"] == "통과" and ev["summary"]["감가상각비"] == 0 and ev["summary"]["판촉비내역"]["체험행사 운영비"] == A.experience_cost
-    from dataclasses import replace as _rp
-    dear = _rp(A, experience_cost=0.2)                         # 운영비가 2,000만 원이면 가정용품은 승인안 없음
-    assert best_alternative(CampaignInput("t", "가정용품", "공동판촉할인", 0.10, 0.15, A.marketing_cost), dear, vol["가정용품"]) is None
+    assert alt_h is None                                         # 저마진(M/G 18%): 할인형으로는 승인안 없음
+    assert alt_j["혜택유형"] == "사은행사" and alt_j["할인율"] == 0.03   # 혜택 순서와 무관하게 2개월 이익이 가장 큰 안
+    ev = evaluate(CampaignInput("t", "잡화", "사은행사", alt_j["할인율"], alt_j["증가율"], A.marketing_cost), A, vol["잡화"])
+    assert ev["verdict"] == "통과" and ev["summary"]["감가상각비"] == 0
 
 
 # ── ⑨⑩ 진단·보정 ──
@@ -140,7 +134,7 @@ def test_z_slump_and_pc_cause():
 
 def test_calibration_moves_toward_actuals():
     d, _, A, _ = setup()
-    table, resp, factors, caps = calibration.calibrate(d.actuals, A)
+    table, resp, factors = calibration.calibrate(d.actuals, A)
     assert resp["사은행사"] < A.response["사은행사"]
     assert approx(resp["사은행사"], (2.5 * 2 + 2.2 + 2.4) / 4, 1e-9)
     assert factors["에누리쿠폰"] < A.factors["에누리쿠폰"]
@@ -179,7 +173,7 @@ class FakeClient:
             import json
             txt = messages[0]["content"]
             j = json.loads(txt[txt.index("{"):])
-            j["문구"] = "[롯데백화점] 이번 달 체험 클래스에 초대합니다."
+            j["문구"] = "[백화점 A] 이번 달 사은 행사에 초대합니다."
             out = output_format(**j)
         else:
             raise ValueError(output_format)
@@ -196,9 +190,9 @@ class FakeClient:
                                   input={"혜택유형": "사은행사", "할인율_퍼센트": 3, "예상매출증가율_퍼센트": 6})
             return SimpleNamespace(content=[blk], usage=usage, stop_reason="tool_use")
         assert messages[-1]["role"] == "user" and messages[-1]["content"][0]["type"] == "tool_result"
-        # 광고비 0억·할인율 5%·91자 문구로 우회 시도 → 입력 규칙이 막아야 함
+        # 광고비 0억·할인율 2%(정책 범위 밖)·91자 문구로 우회 시도 → 입력 규칙이 막아야 함
         camp = offline_marketer({"대상상품군": cat, "원인가설": "구매단가"}).model_copy(
-            update={"혜택유형": "체험행사", "할인율_퍼센트": 5.0, "예상매출증가율_퍼센트": 2.5, "마케팅비용_억원": 0.0, "문구": "나" * 91})
+            update={"혜택유형": "사은행사", "할인율_퍼센트": 2.0, "예상매출증가율_퍼센트": 6.5, "마케팅비용_억원": 0.0, "문구": "나" * 91})
         blk = SimpleNamespace(type="tool_use", id="t2", name="submit_campaign", input=camp.model_dump())
         return SimpleNamespace(content=[blk], usage=usage, stop_reason="tool_use")
 
@@ -206,20 +200,18 @@ class FakeClient:
 def test_mock_llm_full_loop_with_tools_and_rules():
     from dataclasses import replace as _rp
     _, dg, A, _ = setup()
-    A = _rp(A, experience_cost=0.0)        # 루프·입력 규칙 확인용: 체험행사가 승인되는 조건
     out = run_pipeline(dg, A, log=lambda *a: None, client=FakeClient())
     assert out["mode"].startswith("Claude")
     for r in out["results"]:
-        c = r["rounds"][-1]["campaign"]
-        assert c.마케팅비용_억원 == A.marketing_cost and c.할인율_퍼센트 == 0.0 and len(c.문구) <= 90
-        assert r["rounds"][-1]["eval"]["verdict"] == "통과"
+        assert r["rounds"][0]["campaign"].혜택유형 == "공동판촉할인"          # 1차안은 도구 없이
+        for x in r["rounds"][1:]:                                            # 재제안은 도구로 낸 안 + 입력 규칙
+            c = x["campaign"]
+            assert c.마케팅비용_억원 == A.marketing_cost and c.할인율_퍼센트 == 3.0 and len(c.문구) <= 90
     assert any(x["단계"].startswith("마케팅팀(도구") for x in out["llm_log"])
 
 
 def test_mock_llm_failure_falls_back():
-    from dataclasses import replace as _rp
     _, dg, A, _ = setup()
-    A = _rp(A, experience_cost=0.0)
     out = run_pipeline(dg, A, log=lambda *a: None, client=FakeClient(fail_parse=3))   # 진단 단계 3회 연속 실패
     assert any("① 진단" in f and "대체됨" in f for f in out["fallbacks"])
     assert sum(1 for x in out["llm_log"] if x["결과"].startswith("실패")) == 3
@@ -250,9 +242,9 @@ def test_default_brief_matches_previous_results():
     new, _, _ = _run()
     assert _fingerprint(old) == _fingerprint(new)
     assert [t["대상상품군"] for t in dg.targets] == ["가정용품", "잡화"]
-    # 점포 기준·체험행사 운영비 500만 원·이익 최대 대안: 두 상품군 모두 체험행사로 승인
-    assert [r["passed"] for r in new["results"]] == [True, True]
-    assert [r["rounds"][-1]["campaign"].혜택유형 for r in new["results"]] == ["체험행사", "체험행사"]
+    # 할인형만: 가정용품(M/G 18%)은 승인안 없음, 잡화는 공동판촉할인 10% 반려 → 사은행사 3% 승인
+    assert [r["passed"] for r in new["results"]] == [False, True]
+    assert [(x["campaign"].혜택유형, x["campaign"].할인율_퍼센트) for x in new["results"][1]["rounds"]] == [("공동판촉할인", 10.0), ("사은행사", 3.0)]
     assert all(t["선정방식"] == "자동(부진)" and t["캠페인과제"] == "부진 회복" for t in dg.targets)
 
 
@@ -282,7 +274,7 @@ def test_allowed_benefits_limit_marketer_and_cfo():
             for f in x["eval"]["fixes"]:
                 if f["칸"] == "혜택 유형":
                     assert f["권장값"] == "에누리쿠폰"
-                if f["권장값"] in ("공동판촉할인", "카드청구할인", "사은행사", "포인트", "체험행사"):
+                if f["권장값"] in ("공동판촉할인", "카드청구할인", "사은행사", "포인트"):
                     assert "허용 범위 밖" in f["칸"]
         if r["needs_review"]:
             assert "담당자 확인 필요" in r["conclusion"]
@@ -310,6 +302,16 @@ def test_tool_schema_keys_are_ascii_and_round_trip():
     def to_en(x):
         return {TOOL_KEYS.get(k, k): to_en(v) for k, v in x.items()} if isinstance(x, dict) else x
     assert Campaign.model_validate(from_tool_input(to_en(en))) == camp
+
+
+def test_company_name_and_cfo_units():
+    from agents import normalize_company
+    from finance import summarize_for_llm
+    assert normalize_company("[A백화점] 기획전, A 백화점에서 만나보세요.", "백화점 A") == "[백화점 A] 기획전, 백화점 A에서 만나보세요."
+    ev = evaluate(CampaignInput("x", "잡화", "사은행사", 0.055, 0.08, 0.05), Assumptions(), 2.1)
+    s = summarize_for_llm(ev)
+    assert s["캠페인"]["할인율"] == "5.50%" and s["캠페인"]["캠페인광고비"] == "500만 원"
+    assert "앞당김" not in str(s) and s["요약"]["증가율상한"].endswith("%")
 
 
 class ChannelFake(FakeClient):
@@ -369,14 +371,14 @@ def test_ad_budget_fixed_by_brief():
             assert x["campaign"].마케팅비용_억원 == 0.08 and x["eval"]["summary"]["광고비"] == 0.08
 
 
-# ── 판촉 예산 · 체험행사 표시 ──
+# ── 판촉 예산 ──
 def test_promo_budget_limits_approval():
-    out, A, _ = _run(promo_budget=0.12)
+    out, A, _ = _run(promo_budget=0.5)
     res = {r["target"]["대상상품군"]: r for r in out["results"]}
-    # 1,200만 원이면 체험행사(판촉비 1,000만 원) 하나만 가능 → 2개월 이익이 더 큰 잡화에 배정, 가정용품은 승인 안 됨
+    # 5,000만 원이면 잡화 사은행사 3%(판촉비 약 4,865만 원)만 가능 → 잡화에 배정, 가정용품은 승인 안 됨
     assert not res["가정용품"]["passed"]
     fin = res["잡화"]["rounds"][-1]["eval"]
-    assert fin["verdict"] == "통과" and fin["summary"]["판촉비"] <= 0.12
+    assert fin["verdict"] == "통과" and fin["summary"]["판촉비"] <= 0.5
     assert any(c["기준"] == "판촉비 ≤ 판촉 예산" and c["통과"] for c in fin["checks"])
     for r in out["results"]:
         for x in r["rounds"]:
@@ -392,8 +394,6 @@ def test_promo_spend_components_match_pnl():
     sp = promo_spend(B, 0.0648, m, 0.03, A.marketing_cost, A, "사은행사")
     L = pnl_lines(B, 0.0648, m, 0.03, A.marketing_cost, A, "사은행사")
     assert approx(sp["매출차감액"], L["매출차감액"][1], 1e-9) and sp["공동판촉 분담액"] == 0.0
-    sp2 = promo_spend(B, 0.0, m, 0.0, A.marketing_cost, A, "체험행사")
-    assert sp2["체험행사 운영비"] == A.experience_cost and approx(sp2["합계"], A.experience_cost + A.marketing_cost, 1e-9)
     sp3 = promo_spend(B, 0.15, m, 0.10, A.marketing_cost, A, "공동판촉할인")
     assert sp3["공동판촉 분담액"] > 0 and sp3["매출차감액"] == 0.0
 
@@ -405,9 +405,8 @@ def test_no_budget_means_no_budget_check():
             assert all("판촉 예산" not in c["기준"] for c in x["eval"]["checks"])
 
 
-def test_experience_label_has_no_zero_percent():
+def test_benefit_label():
     from wording import benefit_label
-    assert "0%" not in benefit_label("체험행사", 0.0) and "할인 없음" in benefit_label("체험행사", 0.0)
     assert benefit_label("사은행사", 3.0) == "사은행사 3%"
 
 
@@ -482,9 +481,9 @@ def test_total_budget_is_shared_across_categories():
 def test_total_budget_goes_to_higher_profit_first():
     from finance import allocate_budget
     _, dg, A0, vol = setup()
-    A = A0.__class__(**{**A0.__dict__, "promo_budget": 0.12})
+    A = A0.__class__(**{**A0.__dict__, "promo_budget": 0.5})
     plan = allocate_budget([(c, vol[c]) for c in ("가정용품", "잡화")], A)
-    assert plan["합계"] <= 0.12 + 1e-9
+    assert plan["합계"] <= 0.5 + 1e-9
     chosen = [x for x in plan["선택"].values() if x]
     # 둘 다 할 수 없으면 2개월 이익이 더 큰 쪽 하나
     assert len(chosen) == 1 and chosen[0]["영업이익_2개월"] >= 0
@@ -523,32 +522,20 @@ def test_budget_hold_is_not_in_plan_and_prev_promo_is_optional():
     from promo_plan import plan_table
     assert MarketingBrief().is_default() and not MarketingBrief(prev_promo=20.0).is_default()
     _, _, A, _ = setup()
-    out, _, _ = _run(promo_budget=0.12)
+    out, _, _ = _run(promo_budget=0.5)            # 잡화 사은행사 3% 배정 후 남는 135만 원 < 광고비 500만 원 → 가정용품 집행하지 않음
+    assert next(r for r in out["results"] if r["target"]["대상상품군"] == "가정용품")["budget_hold"]
     pt = plan_table(out, A, "2026-12")
     assert "가정용품" not in set(pt["상품군"])                                    # 집행하지 않음은 계획에서 제외
 
 
-def test_experience_cap_is_participant_based_and_breakeven_is_exact():
-    from finance import experience_cap, growth_caps, op_delta2
+def test_breakeven_is_exact():
+    from finance import op_delta2
     _, _, A, _ = setup()
-    for cat in ("가정용품", "잡화"):
-        B_ = A.base_for(cat)
-        cap = experience_cap(A, B_)
-        assert approx(cap * B_, A.exp_participants * A.exp_per_person, 1e-9)             # 늘어나는 매출 = 참가자 × 1인당 증분
-        assert growth_caps("체험행사", 0.0, None, A, B_)["체험행사 참가자 기준 상한"] == cap
-    assert experience_cap(A, 100.0) < experience_cap(A, 10.0)                          # 큰 상품군일수록 증가율 상한은 낮음
-    # 할인형 손익분기: 2개월 증분 영업이익이 정확히 0
     m, om = 0.25, A.other_margin("잡화")
     for d in (0.05, 0.10):
         for w in (4, 1):
             be = op_breakeven(1.8, m, d, 0.05, A, "공동판촉할인", om, w / 4)
             assert abs(float(op_delta2(1.8, be * w / 4, m, d, 0.05, A, "공동판촉할인", om, f=w / 4))) < 1e-6
-    # 실적 보정: 체험행사 실적은 '참가자 1인당 증분 총매출'로 환산해 보정
-    act = pd.DataFrame([{"캠페인명": "t", "상품군": "가정용품", "혜택유형": "체험행사", "혜택률(%)": 0.0,
-                         "예상증가율(%)": 3.0, "실제증가율(%)": 2.0, "실제사용률(%)": None}])
-    _, _, _, pp = calibration.calibrate(act, A)
-    obs = 0.02 * A.base_for("가정용품") / A.exp_participants
-    assert approx(pp, (A.exp_per_person * 2 + obs) / 3, 1e-9)
 
 
 if __name__ == "__main__":

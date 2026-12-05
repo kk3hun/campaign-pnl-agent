@@ -214,13 +214,6 @@ with st.sidebar:
                         help=f"광고판촉비 = 순매출 × 비율 + 캠페인 광고비 {eok(FIN['marketing_cost'], None)}(고정, 마케팅팀 에이전트 변경 불가)")
         cfee = st.slider("카드수수료율 (카드결제 비중 80%)", 0.0, 0.04, FIN["card_fee"], 0.001, format="%.3f",
                          help="지급수수료 = 순매출 × 카드결제 비중 80% × 카드수수료율")
-        exp_ = st.number_input("체험행사 운영비 (억원, 점포·월)", 0.0, 5.0, float(BENEFITS["체험행사"]["운영비"]), 0.05,
-                               help="체험 클래스 강사·재료·공간 연출 비용. 행사 기간만큼 그 달 비용으로 반영 (근거 자료 없는 팀 가정)")
-        exp_n = st.number_input("체험행사 참가자 (명, 점포·월)", 0, 2000, int(BENEFITS["체험행사"]["회차"] * BENEFITS["체험행사"]["정원"]), 10,
-                                help="기본 8회 × 회당 20명. 체험행사 증가율 상한 = 참가자 × 1인당 증분 총매출 ÷ 상품군 월 총매출")
-        exp_pp = st.number_input("체험행사 참가자 1인당 증분 총매출 (만 원)", 0.0, 1000.0, 100.0, 10.0,
-                                 help="구매 전환 50% × 객단가 40만 원 × 동반·재방문 파급 5배 = 100만 원 (근거 자료 없는 팀 가정). "
-                                      "실적 보정을 켜면 과거 체험행사 실적으로 보정") / 1e4
         inv_ = st.number_input("캠페인 시설 투자비 (억원, 5년 정액상각)", 0.0, 5.0, FIN["invest"], 0.05, help="감가상각비 = 투자비 ÷ 5년 ÷ 12 (월)")
         margins = {c: st.slider(f"M/G — {c}", 0.05, 0.40, MARGIN[c], 0.01, help="거래조건 M/G(상품이익률). 상품이익 = 순매출 × M/G") for c in CATEGORIES}
         st.caption("승인 기준")
@@ -246,7 +239,7 @@ with st.sidebar:
                               help="산업부 「주요 유통업체 매출동향」 엑셀. 비우면 2026년 9월호 기본 데이터")
     with st.expander("용어 정의", expanded=False):
         st.dataframe(glossary_df(), hide_index=True, width="stretch")
-    A_base = dict(store_monthly=store, experience_cost=exp_, exp_participants=exp_n, exp_per_person=exp_pp, dept_share=s, margins=margins, max_growth=max_g, z_k=z_k, adv_rate=adv, card_fee=cfee,
+    A_base = dict(store_monthly=store, dept_share=s, margins=margins, max_growth=max_g, z_k=z_k, adv_rate=adv, card_fee=cfee,
                   invest=inv_, pull_forward=pf, cannibalization=can)
 
 # ── 상단 · 데이터 ─────────────────────────────────────────
@@ -293,7 +286,7 @@ with mkt_box:
                                help="사은·쿠폰 등 판촉 예산은 무한하지 않음. 켜면 판촉비가 한도 안인 안만 승인")
         pbudget = (st.number_input("판촉 예산 · 전체 합계(억원)", 0.01, 50.0, 0.5, 0.05,
                                    help="분석하는 상품군 전체의 판촉비 합계 한도. 2개월 이익 합계가 최대가 되도록 상품군별로 자동 배분. "
-                                        "판촉비 = 매출차감액 + 공동판촉 분담액 + 캠페인 광고비 + 체험행사 투자비(총액)")
+                                        "판촉비 = 매출차감액 + 공동판촉 분담액 + 캠페인 광고비")
                    if has_budget else None)
 brief = MarketingBrief(goal=goal, target_growth=tgrow, ages=ages, grades=grades, gender=gender,
                        start_month="" if start == months_opt[0] else start, season=season, weeks=weeks,
@@ -355,11 +348,7 @@ def benefit_preview(cat: str, vol: float, A_: Assumptions, br: MarketingBrief) -
     for bt in br.allowed_benefits:
         row = {"혜택 유형": bt}
         for d0 in (0.03, 0.05, 0.07, 0.10):
-            d = d0
-            if BENEFITS[bt]["처리"] == "투자형" and d != 0.03:
-                row[f"{d0:.0%}"] = "—"
-                continue
-            dd = 0.0 if BENEFITS[bt]["처리"] == "투자형" else d
+            dd = d0
             g = min(growth_caps(bt, dd, vol, A2, B).values())       # 캠페인 기간 증가율 상한
             fr = br.weeks / 4                                         # 마케팅 설정의 캠페인 기간 반영
             net2 = float(op_delta2(B, g * fr, m, dd, A2.marketing_cost, A2, bt, om, f=fr))
@@ -423,10 +412,10 @@ def my_category(cat: str):
             A2 = replace(A, marketing_cost=brief.ad_budget)
             vol = float(t["상대변동성"])
             caps = [min(growth_caps(bt, d, vol, A2, A2.base_for(cat)).values()) for bt in brief.allowed_benefits
-                    for d in ((0.0,) if BENEFITS[bt]["처리"] == "투자형" else (0.03, 0.05, 0.07, 0.10))]
-            bes = [op_breakeven(A2.base_for(cat), A2.margins.get(cat, .2), (0.0 if BENEFITS[bt]["처리"] == "투자형" else d),
+                    for d in (0.03, 0.05, 0.07, 0.10)]
+            bes = [op_breakeven(A2.base_for(cat), A2.margins.get(cat, .2), d,
                                 A2.marketing_cost, A2, bt, A2.other_margin(cat)) for bt in brief.allowed_benefits
-                   for d in ((0.0,) if BENEFITS[bt]["처리"] == "투자형" else (0.03, 0.05, 0.07, 0.10))]
+                   for d in (0.03, 0.05, 0.07, 0.10)]
             cap, be = max(caps) * 100, min(bes) * 100
             tg_, top = brief.target_growth, max(brief.target_growth, cap, be if be < 1e6 else 0, 1) * 1.15
             st.markdown("##### 목표 신장률 대비")
@@ -679,14 +668,13 @@ with tabs[2]:
         c1, c2, c3 = st.columns(3)
         cat = c1.selectbox("상품군", [c for c in CATEGORIES if c != "식품"], index=5)
         bt = c1.selectbox("혜택 유형", list(BENEFITS), format_func=lambda k: f"{k} — {BENEFITS[k]['설명']}")
-        d = c2.slider("혜택률(%)", 1.0, 30.0, 10.0, 0.5, disabled=bt == "체험행사",
-                      help="명목 할인율·혜택 비율. 체험행사는 할인이 없어 쓰지 않음") / 100
+        d = c2.slider("혜택률(%)", 1.0, 30.0, 10.0, 0.5, help="명목 할인율·혜택 비율") / 100
         g = c2.slider("예상 매출증가율(%)", 0.0, 100.0, 15.0, 0.5, help="캠페인 기간 동안의 증가율") / 100
         sim_w = c3.select_slider("캠페인 기간", MKT_WEEKS, value=brief.weeks, format_func=lambda w: f"{w}주",
                                  help="혜택 비용은 캠페인 기간 매출에만 발생. 손익은 월 단위로 환산")
         cost = c3.number_input("캠페인 광고비(억원)", 0.0, 5.0, FIN["marketing_cost"], 0.01, help="기준값 미만이면 기준값 적용")
         vol = float(diag.table.set_index("상품군").loc[cat, "상대변동성"])
-        ci = CampaignInput("시뮬레이션", cat, bt, 0.0 if bt == "체험행사" else d, g * sim_w / 4, cost, weeks=sim_w)
+        ci = CampaignInput("시뮬레이션", cat, bt, d, g * sim_w / 4, cost, weeks=sim_w)
         sev = evaluate(ci, replace(A, promo_budget=brief.promo_budget), vol)
         sv = sev["summary"]
         st.markdown(f'<div class="lead">{badge(sev["verdict"])}&nbsp; 흑자 확률 {sv["흑자확률"]:.0%}</div>', unsafe_allow_html=True)

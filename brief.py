@@ -106,7 +106,7 @@ class MarketingBrief:
         p["확정 광고비(억원)"] = self.ad_budget
         if self.promo_budget is not None:
             p["판촉 예산 한도(억원)"] = (f"전체 {self.promo_budget:g} — 상품군별 배정은 시스템이 정함. 이 상품군의 배정액 안에서 "
-                                   "판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 운영비)가 들어오는 안만 제출")
+                                   "판촉비(매출차감액 + 공동판촉 분담액 + 광고비)가 들어오는 안만 제출")
         return p
 
     def labels(self) -> list[str]:

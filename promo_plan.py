@@ -29,8 +29,6 @@ def dept_share_of(benefit: str, A: Assumptions) -> float:
     """혜택 비용 중 당사(백화점) 부담 비율."""
     if BENEFITS[benefit]["처리"] == "M/G조정":
         return A.dept_share
-    if BENEFITS[benefit]["처리"] == "투자형":
-        return 1.0
     return float(BENEFITS[benefit]["백화점부담"])
 
 
@@ -81,13 +79,13 @@ def plan_table(out: dict, A: Assumptions, month: str | None = None) -> pd.DataFr
         gp = v.get("기간증가율", ev["campaign"]["growth"] / f)
         sp = v["판촉비내역"]
         benefit_cost = sp["매출차감액"] + sp["공동판촉 분담액"]
-        fixed = sp["캠페인 광고비"] + sp["투자비(총액)"] + sp.get("체험행사 운영비", 0.0)
+        fixed = sp["캠페인 광고비"] + sp["투자비(총액)"]
         share = dept_share_of(c.혜택유형, A)
         md = total_days / f if f > 0 else 30                     # 한 달 일수
         purpose = brief.get("goal") if brief.get("goal", "AI에게 맡김") != "AI에게 맡김" else c.캠페인방향
         content = (f"{c.캠페인명} — {benefit_label(c.혜택유형, c.할인율_퍼센트)}"
                    + (f" {period_label(w)}" if period_label(w) else "")
-                   + (f" (당사 {share:.0%})" if BENEFITS[c.혜택유형]["처리"] != "투자형" else "")
+                   + f" (당사 {share:.0%})"
                    + (f" · 참여: {brief['brands']}" if brief.get("brands") else ""))
         miss = item_checks(c, brief)
         eff = efficiency(v)

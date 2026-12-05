@@ -8,7 +8,7 @@
 
 입력 규칙(마케터가 숫자로 통과를 만들어 내지 못하게 코드에서 강제):
     - 캠페인 광고비는 기본값으로 고정(0억으로 비용을 지울 수 없음)
-    - 할인율은 정책 범위 3~10%(체험행사는 0)
+    - 할인율은 정책 범위 3~10%
     - 재제안 시 예상 증가율은 직전 안보다 올릴 수 없음
     - 알림 문구는 90자 이내(넘으면 다시 쓰게 하고, 그래도 넘으면 잘라 냄)
 
@@ -32,7 +32,7 @@ from config import BENEFITS, COMPANIES, DEFAULT_COMPANY, EFFORT, FIN, MODEL
 from diagnosis import Diagnosis
 from finance import Assumptions, CampaignInput, allocate_budget, evaluate, growth_caps, period_label, summarize_for_llm
 
-BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트", "체험행사"]
+BenefitType = Literal["공동판촉할인", "에누리쿠폰", "카드청구할인", "사은행사", "포인트"]
 COPY_MAX = FIN["copy_max_len"]
 
 
@@ -72,7 +72,7 @@ class Campaign(BaseModel):
     가설페르소나: Persona
     혜택유형: BenefitType
     혜택내용: str = Field(default="", description="고객이 실제로 받는 혜택을 한 줄로(예: 50만 원 이상 구매 시 3만 원 상품권)")
-    할인율_퍼센트: float = Field(description="명목 할인율·혜택 비율(%), 3~10. 사은품·포인트도 매출 대비 비용률로 환산. 체험행사는 0")
+    할인율_퍼센트: float = Field(description="명목 할인율·혜택 비율(%), 3~10. 사은품·포인트도 매출 대비 비용률로 환산")
     예상매출증가율_퍼센트: float = Field(description="캠페인을 안 했을 때 대비 판매량 증가율(%)")
     마케팅비용_억원: float = Field(description="캠페인 광고비. 코드에서 기본값으로 고정됨")
     기간: str
@@ -237,13 +237,14 @@ SYS_MKT = """너는 {company} 마케팅팀 담당자다. 멤버십 포인트는 
 규칙:
 - 세분화 축: 연령대, 고객 등급(우수·일반), 방문 목적(선물·자기소비·생필품), 구매 빈도. 이 중 대상 상품군에 맞는 세그먼트 하나를 타깃으로 고르고, 왜 그 세그먼트인지 '타깃이유'에 한 줄로 쓴다.
 - 페르소나 항목: 이름, 나이, 직업, 쇼핑 습관, 이 상품군을 지금 덜 사는 이유, 반응할 만한 혜택. 고객 데이터가 없으므로 STP와 페르소나는 상품군 특성과 업계 상식에 기반한 '가설'이다.
-- 캠페인 방향: 원인이 구매건수면 '더 오게 만드는'(방문 유도: 첫 방문 쿠폰, 주말 방문 혜택, 체험 행사 등), 구매단가면 '더 사게 만드는'(객단가 상승: 금액대별 사은품, 세트 구매 혜택, 상위 라인 제안 등) 캠페인.
-- 혜택: 공동판촉할인(가격할인, 할인 차액 협력사와 50:50 → 적용 M/G 하락)·에누리쿠폰·카드청구할인·사은행사·포인트(매출차감)·체험행사(비할인형, 할인율 0).
-- 판촉 예산 한도가 있으면 판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 운영비)가 예산 안인 안만 제출한다. simulate_campaign 결과의 '판촉비'를 확인한다.
+- 캠페인 방향: 원인이 구매건수면 '더 오게 만드는'(방문 유도: 첫 방문 쿠폰, 주말 방문 혜택 등), 구매단가면 '더 사게 만드는'(객단가 상승: 금액대별 사은품, 세트 구매 혜택, 상위 라인 제안 등) 캠페인.
+- 혜택: 공동판촉할인(가격할인, 할인 차액 협력사와 50:50 → 적용 M/G 하락)·에누리쿠폰·카드청구할인·사은행사·포인트(매출차감).
+- 판촉 예산 한도가 있으면 판촉비(매출차감액 + 공동판촉 분담액 + 광고비)가 예산 안인 안만 제출한다. simulate_campaign 결과의 '판촉비'를 확인한다.
 - '혜택내용'에 고객이 받는 혜택을 한 줄로 구체적으로 쓴다. 사은품·포인트도 매출 대비 비용률로 바꿔 할인율(%)에 넣는다.
 - 할인율 3~10%. 예상 증가율은 현실적으로 잡고 부풀리지 않는다. 예상 증가율은 세 상한(일괄 20%, 상품군 변동성×2, 혜택 반응계수×혜택률) 이하여야 하며 simulate_campaign 결과의 '증가율상한'을 참고한다.
 - 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
-- 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중하고 세련된 톤. 과장 표현과 느낌표 남발 금지.
+- 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중하고 세련된 톤. 과장 표현과 느낌표 남발 금지. 문구는 '[{company}]'로 시작하고, 회사 이름은 본문에서도 '{company}' 그대로 쓴다(순서·띄어쓰기 바꾸지 않음).
+- 페르소나 이름은 상품군마다 다르게 짓는다. 입력에 '이미 쓴 페르소나 이름'이 있으면 그 이름은 쓰지 않는다.
 - '근거'에 이 안을 고른 이유를 1~2문장으로 쓴다(진단 원인과 simulate_campaign 결과를 인용).
 - 제출 전에 simulate_campaign으로 2~3개 안을 비교하고, 2개월 증분 영업이익이 가장 크면서 통과하는 안을 submit_campaign으로 제출한다.
 - 재무팀 피드백이 있으면 '고칠 칸'과 '권장값'을 그대로 반영하고, 할인이 줄어든 만큼 다른 매력(사은품 구성, 한정 혜택, 문구)으로 보완한다. 무엇을 왜 바꿨는지 수정내역에 한 줄로 쓴다.
@@ -305,16 +306,11 @@ def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions,
     if abs(c.마케팅비용_억원 - fixed) > 1e-9:
         notes.append(f"광고비 {eok(c.마케팅비용_억원, None)} → 기준 {eok(fixed, None)}(고정)")
         c.마케팅비용_억원 = fixed
-    if c.혜택유형 == "체험행사":
-        if c.할인율_퍼센트:
-            notes.append("체험행사는 할인율 0")
-        c.할인율_퍼센트 = 0.0
-    else:
-        lo, hi = A.discount_min * 100, A.discount_max * 100
-        if not lo <= c.할인율_퍼센트 <= hi:
-            clamped = min(max(c.할인율_퍼센트, lo), hi)
-            notes.append(f"할인율 {c.할인율_퍼센트:g}% → 정책 범위 {clamped:g}%")
-            c.할인율_퍼센트 = clamped
+    lo, hi = A.discount_min * 100, A.discount_max * 100
+    if not lo <= c.할인율_퍼센트 <= hi:
+        clamped = min(max(c.할인율_퍼센트, lo), hi)
+        notes.append(f"할인율 {c.할인율_퍼센트:g}% → 정책 범위 {clamped:g}%")
+        c.할인율_퍼센트 = clamped
     if prev is not None and c.예상매출증가율_퍼센트 > prev.예상매출증가율_퍼센트 + 1e-9:
         notes.append(f"예상 증가율 {c.예상매출증가율_퍼센트:g}% → 직전 안 {prev.예상매출증가율_퍼센트:g}% 이하로")
         c.예상매출증가율_퍼센트 = prev.예상매출증가율_퍼센트
@@ -343,9 +339,9 @@ def enforce_rules(camp: Campaign, prev: Campaign | None, A: Assumptions,
 # ── 오프라인(규칙 기반) 에이전트 ───────────────────────────────
 PERSONA_LIB = {
     "가정용품": Persona(이름="김지현", 나이=38, 직업="맞벌이 회사원(초등생 자녀)", 쇼핑습관="가전·리빙은 온라인 최저가 비교 후 구매",
-                     안사는이유="같은 제품이면 온라인이 더 싸다고 생각함", 반응할혜택="구매 금액대별 사은품·직접 써 보는 체험"),
+                     안사는이유="같은 제품이면 온라인이 더 싸다고 생각함", 반응할혜택="구매 금액대별 사은품·세트 구매 혜택"),
     "아동스포츠": Persona(이름="박서윤", 나이=36, 직업="초등생 학부모·프리랜서", 쇼핑습관="주말 가족 방문 때 아이 옷·운동화 구매",
-                      안사는이유="아이가 금방 커서 비싼 옷은 아깝다고 느낌", 반응할혜택="세트 구매 할인·키즈 체험 클래스"),
+                      안사는이유="아이가 금방 커서 비싼 옷은 아깝다고 느낌", 반응할혜택="세트 구매 할인·주말 방문 혜택"),
     "잡화": Persona(이름="이수민", 나이=32, 직업="IT 기업 직장인", 쇼핑습관="SNS에서 본 가방·슈즈를 매장에서 확인 후 구매",
                   안사는이유="신상품 소식을 늦게 알거나 구매 동기가 약함", 반응할혜택="신상품 선공개·금액대별 사은품"),
     "여성정장": Persona(이름="최유진", 나이=35, 직업="금융권 직장인", 쇼핑습관="출근복은 주로 온라인에서 구매",
@@ -355,9 +351,6 @@ PERSONA_LIB = {
 }
 DEFAULT_PERSONA = Persona(이름="한도윤", 나이=40, 직업="회사원", 쇼핑습관="주말 백화점 방문", 안사는이유="필요성을 못 느낌",
                           반응할혜택="금액대별 사은품")
-EXPERIENCE = {"가정용품": "리빙 쿠킹·인테리어 클래스", "잡화": "슈즈·백 퍼스널 스타일링 클래스", "아동스포츠": "키즈 스포츠 체험존",
-              "남성의류": "맞춤 수트 피팅 체험", "여성정장": "출근룩 스타일링 클래스",
-              "여성캐주얼": "데일리룩 코디 클래스", "해외유명브랜드": "명품 케어·프라이빗 스타일링 세션"}
 # 상품군별 STP·문구 소재 (오프라인 모드에서도 상품군마다 다른 안이 나오도록)
 OFFLINE_STP = {
     "가정용품": ("생애 단계(신혼·자녀 양육·이사) × 구매 계기(혼수·교체·선물) × 가격 민감도",
@@ -377,15 +370,15 @@ OFFLINE_STP = {
     "식품": ("가구 형태(1~2인/가족) × 구매 목적(일상/선물·명절) × 프리미엄 선호",
            "산지·셰프가 보증하는 프리미엄 식탁"),
 }
-EXP_COPY = {
-    "가정용품": "{x} — 우리 집 주방·거실에 맞는 제품, 써 보고 고르세요.",
-    "잡화": "{x} — 이번 시즌 신상 슈즈·백, 내 스타일로 먼저 맞춰 보세요.",
-    "아동스포츠": "{x} — 주말에 아이와 함께 뛰어 보고 고르는 운동화·스포츠웨어.",
-    "남성의류": "{x} — 체형에 맞춘 수트, 한 번 방문으로 끝내세요.",
-    "여성정장": "{x} — 출근룩 고민, 피팅부터 수선까지 매장에서 해결하세요.",
-    "여성캐주얼": "{x} — 이번 주 데일리룩, 스타일리스트와 바로 코디해 보세요.",
-    "해외유명브랜드": "{x} — 예약 고객만을 위한 케어·스타일링 상담.",
-    "식품": "{x} — 셰프와 함께 맛보고 고르는 이번 달 식탁.",
+TAGLINE = {
+    "가정용품": "우리 집에 맞는 리빙 제품을 매장에서 직접 비교해 보세요.",
+    "잡화": "이번 시즌 신상 슈즈·백을 매장에서 먼저 만나보세요.",
+    "아동스포츠": "주말, 아이와 함께 운동화·스포츠웨어를 골라 보세요.",
+    "남성의류": "시즌 수트·아우터를 한 번 방문으로 준비하세요.",
+    "여성정장": "출근룩을 피팅부터 수선까지 매장에서 해결하세요.",
+    "여성캐주얼": "이번 주 데일리룩을 매장에서 바로 입어 보세요.",
+    "해외유명브랜드": "예약 고객을 위한 프라이빗 상담과 함께 만나보세요.",
+    "식품": "이번 달 프리미엄 식탁을 매장에서 만나보세요.",
 }
 
 
@@ -418,14 +411,12 @@ def _copy(company, cat, cause, bt, d, brief: MarketingBrief | None = None):
     hook = "30만 원 이상 구매 시" if cause == "구매단가" else "주말 매장 방문 고객"
     if brief is not None and brief.goal in ("신규 고객 유입", "휴면 고객 복귀"):
         hook = "첫 구매 고객" if brief.goal == "신규 고객 유입" else "오랜만에 방문하신 고객"
-    if bt == "체험행사":
-        x = f"{cat} {EXPERIENCE.get(cat, '체험 클래스')} 오픈"
-        txt = f"[{company}] " + EXP_COPY.get(cat, "{x} — 이번 달 매장에서 직접 경험해 보세요.").format(x=x)
-    elif bt == "사은행사":
-        txt = f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. 이번 달 매장에서 만나보세요."
+    tail = TAGLINE.get(cat, "이번 달 매장에서 만나보세요.")
+    if bt == "사은행사":
+        txt = f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. {tail}"
     else:
         label = {"공동판촉할인": "할인", "에누리쿠폰": "할인 쿠폰", "카드청구할인": "카드 청구 할인", "포인트": "포인트 추가 적립"}[bt]
-        txt = f"[{company}] {cat} {hook} {d:g}% {label}. 이번 달 매장에서 만나보세요."
+        txt = f"[{company}] {cat} {hook} {d:g}% {label}. {tail}"
     if brief is not None:
         for w in brief.must:
             if w not in txt:
@@ -438,8 +429,7 @@ def _copy(company, cat, cause, bt, d, brief: MarketingBrief | None = None):
 
 def _benefit_detail(cat, cause, bt, d) -> str:
     hook = "30만 원 이상 구매 시" if cause == "구매단가" else "주말 방문 고객"
-    return {"체험행사": f"{EXPERIENCE.get(cat, '체험 클래스')} 무료 참여(8회 × 20명), 참가 고객 당일 매장 안내",
-            "사은행사": f"{hook} 구매 금액의 {d:g}% 상당 사은품(금액대별)",
+    return {"사은행사": f"{hook} 구매 금액의 {d:g}% 상당 사은품(금액대별)",
             "공동판촉할인": f"{hook} {d:g}% 할인(할인 차액 협력사와 분담)",
             "에누리쿠폰": f"{hook} {d:g}% 할인 쿠폰",
             "카드청구할인": f"{hook} 제휴 카드 {d:g}% 청구 할인",
@@ -450,6 +440,19 @@ def _target_reason(cat, aim) -> str:
     josa = "은" if (ord(cat[-1]) - 0xAC00) % 28 else "는"
     return (f"{cat}{josa} {'객단가' if aim == '구매단가' else '구매고객수'} 둔화가 원인이라 "
             f"{'한 번에 여러 품목·상위 라인을 살 여지가 큰' if aim == '구매단가' else '방문 빈도를 늘릴 여지가 큰'} 고객층을 고름")
+
+
+def normalize_company(txt: str, company: str) -> str:
+    """문구의 회사 표기를 '백화점 A' 형식으로 통일 (A백화점·A 백화점·[A백화점] → 백화점 A)."""
+    m = re.fullmatch(r"백화점 ([A-Z])", company)
+    if not m or not txt:
+        return txt
+    L = m.group(1)
+    txt = re.sub(rf"\[\s*{L}\s*백화점\s*\]", f"[{company}]", txt)
+    txt = re.sub(rf"(?<![A-Za-z]){L}\s*백화점", company, txt)
+    if not txt.startswith(f"[{company}]") and not txt.startswith("["):
+        txt = f"[{company}] {txt}"
+    return txt
 
 
 def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dict] | None = None,
@@ -465,10 +468,9 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
                 f"{'방문 유도' if aim == '구매건수' else '객단가 상승'}로 설계" if b.goal_cause and b.goal_cause != cause else "")
     if prev is None:   # 첫 제안: 도구 없이 흔히 내는 '10% 할인, 15% 증가' 안 (허용 혜택 안에서)
         bt = "공동판촉할인" if "공동판촉할인" in b.allowed_benefits else b.allowed_benefits[0]
-        d = 0.0 if BENEFITS[bt]["처리"] == "투자형" else 10.0
+        d = 10.0
         season = b.season if b.season not in ("없음", "직접 입력", "") else "가을"
-        name = (f"{cat} {EXPERIENCE.get(cat, '체험 클래스')}" if bt == "체험행사" else
-                f"{cat} {season} {('업그레이드 위크' if aim == '구매단가' else '주말 방문 페스타')}")
+        name = f"{cat} {season} {('업그레이드 위크' if aim == '구매단가' else '주말 방문 페스타')}"
         seg, pos = OFFLINE_STP.get(cat, ("연령대(30~40대) × 고객 등급(우수/일반) × 방문 목적(자기소비/선물)",
                                          "온라인보다 '직접 보고 더 좋은 것을 사는' 백화점 경험"))
         tgt = f"{persona.나이 // 10 * 10}대 {persona.직업.split('(')[0]}, 일반 등급 고객"
@@ -489,16 +491,14 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
         if f["칸"] == "혜택 유형" and f["권장값"] in BENEFITS:
             notes.append(f"혜택 유형 {new.혜택유형} → {f['권장값']}")
             new.혜택유형 = f["권장값"]
-            if new.혜택유형 == "체험행사":
-                new.할인율_퍼센트 = 0.0
-                new.캠페인명 = f"{cat} {EXPERIENCE.get(cat, '체험 클래스')}"
         elif f["칸"] == "할인율·혜택 비율":
-            if BENEFITS[new.혜택유형]["처리"] != "투자형" and abs(new.할인율_퍼센트 - f["권장값"] * 100) > 1e-9:
+            if abs(new.할인율_퍼센트 - f["권장값"] * 100) > 1e-9:
                 notes.append(f"혜택률 {new.할인율_퍼센트:g}% → {f['권장값'] * 100:g}%")
             new.할인율_퍼센트 = round(f["권장값"] * 100, 1)
         elif f["칸"] == "캠페인 기간":
             w = float(f["권장값"])
-            notes.append(f"기간 {period_label(new.기간_주 or b.weeks) or '4주'} → {period_label(w) or '4주'}(예산 맞춤)")
+            if abs(w - (new.기간_주 or b.weeks)) > 1e-9:
+                notes.append(f"기간 {period_label(new.기간_주 or b.weeks) or '4주'} → {period_label(w) or '4주'}(예산 맞춤)")
             new.기간_주, new.기간 = w, (period_label(w) or "1개월")
         elif f["칸"] == "예상 매출 증가율":
             g = f["권장값"]                              # 캠페인 기간 기준 증가율 (엔진 상한과 같은 기준)
@@ -507,8 +507,7 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
     new.문구 = _copy(company, cat, b.goal_cause or new.진단원인, new.혜택유형, new.할인율_퍼센트, brief)
     new.혜택내용 = _benefit_detail(cat, b.goal_cause or new.진단원인, new.혜택유형, new.할인율_퍼센트)
     if notes:
-        new.근거 = f"재무팀 권장값 반영: {', '.join(notes)}. 할인 대신 " + (
-            "체험으로 방문 동기를 만들어 적용 M/G를 지킴" if new.혜택유형 == "체험행사" else "혜택률을 낮추고 혜택 구성으로 매력을 보완")
+        new.근거 = f"재무팀 권장값 반영: {', '.join(notes)}. 혜택률을 낮춘 만큼 금액대 구성과 문구로 매력을 보완"
     new.수정내역 = "; ".join(notes)
     return new
 
@@ -598,6 +597,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             + f" (합계 {eok(plan['합계'], 1)} / 전체 {eok(plan['전체'], None)})")
 
     results = []
+    used_names: set[str] = set()
     for t in diag.targets:
         vol = t.get("상대변동성")
         rounds, prev, fixes = [], None, None
@@ -629,8 +629,10 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             if prev is not None:
                 prompt += ("\n\n직전 캠페인안:\n" + prev.model_dump_json() + "\n\n재무팀 반려 피드백(고칠 칸):\n" +
                            json.dumps(fixes, ensure_ascii=False, default=str) + "\n\n피드백을 반영해 다시 작성해.")
+            if used_names:
+                prompt += "\n\n이미 쓴 페르소나 이름(다른 이름 사용): " + ", ".join(sorted(used_names))
             if prev is None:   # 1차안: 손익 계산 도구 없이 마케팅 관점으로만 (재무팀 검증 전 초안)
-                first_types = [b_ for b_ in allowed if b_ != "체험행사"] or list(allowed)
+                first_types = list(allowed)
                 camp = try_llm(f"② 마케팅팀 {t['대상상품군']} {rnd + 1}안",
                                lambda: llm.ask("② 마케팅팀 1차안", sys_mkt + SYS_MKT_FIRST.format(types="·".join(first_types)),
                                                prompt, Campaign),
@@ -640,6 +642,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                                lambda: llm.propose_with_tools(sys_mkt, prompt, simulate, allowed=allowed),
                                lambda: offline_marketer(t, prev, fixes, company, brief))
             camp.대상상품군 = t["대상상품군"]
+            camp.문구 = normalize_company(camp.문구, company)
             if llm and len(camp.문구) > COPY_MAX:   # 문구 길이: 한 번 다시 쓰게 함
                 try:
                     camp = llm.ask("② 문구 재작성", sys_mkt, f"아래 캠페인의 문구가 {len(camp.문구)}자다. {COPY_MAX}자 이내로 고쳐 같은 형식으로 다시 내.\n"
@@ -664,6 +667,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                                           CFOOutput),
                           lambda: offline_cfo(ev))
             rounds.append({"round": rnd + 1, "campaign": camp, "eval": ev, "cfo": cfo})
+            used_names.add(camp.가설페르소나.이름)
             log(f"  {t['대상상품군']} {rnd + 1}안: {benefit_label(camp.혜택유형, camp.할인율_퍼센트)} / 증가율 {camp.예상매출증가율_퍼센트:g}% → {'승인' if ev['verdict'] == '통과' else ev['verdict']}")
             if ev["verdict"] != "반려":
                 break
@@ -740,7 +744,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                          + (f". 가장 적게 드는 안({mn.group(1)})도 {mn.group(2)} 필요" if mn else ""))
             concl = head
         else:
-            concl = "할인형·체험형 모두 손익 미달 → 캠페인 보류"
+            concl = "허용한 혜택 유형 모두 손익 미달 → 캠페인 보류"
         if plan is not None:       # 실제로 쓴 만큼만 차감 (덜 쓰면 남은 상품군이 씀)
             used = final["eval"]["summary"]["판촉비"] if passed else 0.0
             remaining = max(remaining - used, 0.0)
