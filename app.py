@@ -40,7 +40,7 @@ import charts  # noqa: E402
 from agents import _get_api_key, run_pipeline
 from brief import MarketingBrief
 from config import (BENEFITS, CATEGORIES, COMPANIES, DEFAULT_COMPANY, EXCLUDE_FROM_DIAGNOSIS, FIN, FOCUS_MAX, MARGIN, MKT_AGES,
-                    MKT_CHANNELS, MKT_GENDERS, MKT_GOALS, MKT_GRADES, MKT_SEASONS, MKT_WEEKS, MODEL)
+                    MKT_CHANNELS, MKT_GENDERS, MKT_GOALS, MKT_GRADES, MKT_SEASONS, MKT_WEEKS, MODEL, MODELS)
 from data_loader import load_excel
 from diagnosis import fmt_growth, pc_status, purchase_status, run_diagnosis
 from finance import (Assumptions, CampaignInput, assumption_register, evaluate, growth_caps, op_breakeven, op_delta2, period_label,
@@ -53,12 +53,12 @@ from diagnosis import trend_change
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
-def cached_pipeline(key, _diag, _A, use_llm, max_rej, company, _brief=None, focus=()):
+def cached_pipeline(key, _diag, _A, use_llm, max_rej, company, _brief=None, focus=(), model=MODEL):
     """같은 입력(엑셀·가정·회사·모드·분석 대상·마케팅 설정 = key)이면 다시 계산·Claude 호출하지 않음.
     _diag·_A·_brief는 key에 이미 반영돼 해시에서 제외."""
     lines = []
     out = run_pipeline(_diag, _A, use_llm=use_llm, max_rejections=max_rej, log=lines.append, company=company,
-                       brief=_brief, focus=list(focus) or None)
+                       brief=_brief, focus=list(focus) or None, model=model)
     out["log_lines"] = lines
     return out
 from promo_plan import efficiency, plan_table
@@ -234,9 +234,12 @@ with st.sidebar:
     with st.expander("실행 옵션", expanded=False):
         has_key = bool(_get_api_key())
         use_llm = st.toggle("LLM 에이전트 사용 (Claude)", value=has_key, disabled=not has_key,
-                            help=f"{MODEL}. API 키는 .streamlit/secrets.toml 또는 환경변수 ANTHROPIC_API_KEY")
+                            help="API 키는 .streamlit/secrets.toml 또는 환경변수 ANTHROPIC_API_KEY")
+        model_name = st.radio("Claude 모델", list(MODELS), index=list(MODELS.values()).index(MODEL), disabled=not (has_key and use_llm),
+                              help="세 에이전트가 같은 모델을 씀. Sonnet은 Opus보다 빠르고 토큰 단가가 절반")
+        model = MODELS[model_name]
         max_rej = st.slider("최대 재제안 횟수", 1, 3, FIN["max_rejections"], help="재무팀 에이전트 반려 후 마케팅팀 에이전트가 다시 제안하는 최대 횟수")
-        st.caption(f"모드: {'Claude ' + MODEL if (has_key and use_llm) else '오프라인 규칙 기반 (API 키 없음)' if not has_key else '오프라인 규칙 기반'}")
+        st.caption(f"모드: {'Claude ' + model if (has_key and use_llm) else '오프라인 규칙 기반 (API 키 없음)' if not has_key else '오프라인 규칙 기반'}")
     data_box = st.expander("데이터 · 가정값 관리", expanded=False)
     with data_box:
         up = st.file_uploader("매출동향 엑셀 업로드", type=["xlsx"],
@@ -322,9 +325,9 @@ if run:
     with run_box, st.spinner("분석 실행 중 — 진단 → 캠페인 기획 → 손익 검증"):
         try:
             key = (hashlib.md5(up.getvalue() if up else SAMPLE.read_bytes()).hexdigest(),
-                   json.dumps(A_base, sort_keys=True, default=str), use_calib, company, use_llm, max_rej,
+                   json.dumps(A_base, sort_keys=True, default=str), use_calib, company, use_llm, model, max_rej,
                    tuple(focus), json.dumps(asdict(brief), sort_keys=True, default=str))
-            out = cached_pipeline(key, diag, A, use_llm, max_rej, company, brief, tuple(focus))
+            out = cached_pipeline(key, diag, A, use_llm, max_rej, company, brief, tuple(focus), model)
             st.session_state.update(out=out, diag=diag, data=data, A=A, brief=brief)
             st.toast("분석 완료", icon="✅")
         except Exception as ex:  # noqa: BLE001
@@ -565,7 +568,9 @@ with tabs[1]:
 <div class="muted">{E(ben)} · 2개월 {won(ev['summary']['증분영업이익_2개월'])}{tgap} · {badge(final_verdict(res))}</div>
 {f'<div class="muted" style="margin-top:6px">진단과의 차이 · {E(c.진단과의차이)}</div>' if c.진단과의차이 else ''}
 {f'<div class="muted" style="margin-top:6px;color:{"#8a6418" if (res.get("needs_review") or res.get("budget_best") or res.get("budget_hold")) else "#a33a3a"}">{E(res["conclusion"])}</div>' if not res.get("passed") else ''}
-<div class="copy">{E(c.문구)}</div></div>""", unsafe_allow_html=True)
+{f'<div class="muted" style="margin-top:6px">혜택 내용 · {E(c.혜택내용)}</div>' if c.혜택내용 else ''}
+<div class="copy">{E(c.문구)}</div>
+{f'<div class="muted" style="margin-top:6px">근거 · {E(term(c.근거))}</div>' if c.근거 else ''}</div>""", unsafe_allow_html=True)
         for res in out["results"]:
             t = res["target"]
             with st.expander(f"반려·수정 과정 보기 — {t['대상상품군']}"):
@@ -574,13 +579,15 @@ with tabs[1]:
                     c, ev = x["campaign"], x["eval"]
                     col.markdown(f"""<div class="card"><h4>{x['round']}안 · {E(c.캠페인명)} {badge(ev['verdict'])}</h4>
 <div class="muted"><b>{E(benefit_label(c.혜택유형, c.할인율_퍼센트))}</b> · 예상 매출증가율 +{c.예상매출증가율_퍼센트:g}% · 손익분기 매출증가율 {pct(ev['summary']['손익분기증가율'])} · 2개월 증분 영업이익 {won(ev['summary']['증분영업이익_2개월'])}</div>
+{f'<div class="muted" style="margin-top:4px">혜택 내용 · {E(c.혜택내용)}</div>' if c.혜택내용 else ''}
 <div class="copy">{E(c.문구)}</div>
+{f'<div class="muted" style="margin-top:6px">근거 · {E(term(c.근거))}</div>' if c.근거 else ''}
 {f'<div class="muted" style="margin-top:6px">수정: {E(term(c.수정내역))}</div>' if c.수정내역 else ''}
 <div class="muted" style="margin-top:8px"><b>재무팀 에이전트</b> {E(term(x['cfo'].마케터에게))}</div></div>""", unsafe_allow_html=True)
                 c = res["rounds"][-1]["campaign"]
                 p = c.가설페르소나
                 a, b = st.columns(2)
-                a.markdown(f"""<div class="card"><h4>STP</h4><div class="muted">세분화 · {E(c.stp.세분화)}<br>타깃 · {E(c.stp.타깃)}<br>
+                a.markdown(f"""<div class="card"><h4>STP</h4><div class="muted">세분화 · {E(c.stp.세분화)}<br>타깃 · {E(c.stp.타깃)}<br>{f"타깃 선정 이유 · {E(c.stp.타깃이유)}<br>" if c.stp.타깃이유 else ""}
 포지셔닝 · {E(c.stp.포지셔닝)}<br>캠페인 방향 · {E(term(c.캠페인방향))}</div></div>""", unsafe_allow_html=True)
                 b.markdown(f"""<div class="card"><h4>가설 페르소나 · {E(p.이름)} ({p.나이}세, {E(p.직업)})</h4><div class="muted">
 쇼핑 습관 · {E(p.쇼핑습관)}<br>비구매 이유 · {E(p.안사는이유)}<br>반응 혜택 · {E(p.반응할혜택)}</div></div>""", unsafe_allow_html=True)

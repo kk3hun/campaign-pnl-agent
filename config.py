@@ -6,7 +6,8 @@ M/G는 공정위 공개 자료(백화점 실질수수료율 19.1%, 2024년 거�
 금액 단위: 억원 (월 기준)
 """
 
-MODEL = "claude-opus-5-5"
+MODELS = {"Sonnet 5.5 (빠름 · 비용 절반)": "claude-sonnet-5-5", "Opus 5.5 (정밀)": "claude-opus-5-5"}
+MODEL = "claude-sonnet-5-5"          # 기본 모델 (사이드바 「실행 옵션」에서 바꿀 수 있음)
 EFFORT = "medium"
 
 # 캠페인을 제안하는 백화점 (진단 데이터는 3사 합계로 동일, 문구·리포트만 바뀜)

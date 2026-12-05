@@ -285,6 +285,30 @@ def test_allowed_benefits_limit_marketer_and_cfo():
             assert "담당자 확인 필요" in r["conclusion"]
 
 
+def test_tool_schema_keys_are_ascii_and_round_trip():
+    """API 규칙: 도구 input_schema 속성 이름은 ^[a-zA-Z0-9_.-]{1,64}$ — 한글 키면 BadRequest."""
+    import re
+    from agents import Campaign, tool_schema, from_tool_input
+    sch = tool_schema(Campaign.model_json_schema())
+    def keys(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k == "properties":
+                    yield from v.keys()
+                yield from keys(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from keys(v)
+    ks = list(keys(sch))
+    assert ks and all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", k) for k in ks), ks
+    camp = offline_marketer({"대상상품군": "잡화", "원인가설": "구매단가"})
+    en = {k: v for k, v in camp.model_dump().items()}
+    from agents import TOOL_KEYS
+    def to_en(x):
+        return {TOOL_KEYS.get(k, k): to_en(v) for k, v in x.items()} if isinstance(x, dict) else x
+    assert Campaign.model_validate(from_tool_input(to_en(en))) == camp
+
+
 class ChannelFake(FakeClient):
     """허용 목록 밖 채널(TV 광고·라디오)과 광고비 0억을 내는 가짜 Claude."""
     def create(self, model, max_tokens, system, tools, messages, output_config):

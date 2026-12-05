@@ -189,10 +189,11 @@ def build_html(diag, out: dict, team: str = "", data=None, A: Assumptions | None
         t, c = r["target"], r["rounds"][-1]["campaign"]
         p = c.가설페르소나
         P.append(f"""<h3>{E(t['대상상품군'])} — 원인 가설 {E(t['원인가설'])}</h3><p>{E(t['진단코멘트'])}</p>
-<div class="grid2"><div class="card"><b>STP</b><br>세분화: {E(c.stp.세분화)}<br>타깃: {E(c.stp.타깃)}<br>포지셔닝: {E(c.stp.포지셔닝)}</div>
+<div class="grid2"><div class="card"><b>STP</b><br>세분화: {E(c.stp.세분화)}<br>타깃: {E(c.stp.타깃)}<br>{f"타깃 선정 이유: {E(c.stp.타깃이유)}<br>" if c.stp.타깃이유 else ""}포지셔닝: {E(c.stp.포지셔닝)}</div>
 <div class="card"><b>가설 페르소나</b> <span class="note">(고객 데이터 없이 상품군 특성 기반)</span><br>{E(p.이름)} · {p.나이}세 · {E(p.직업)}<br>
 쇼핑 습관: {E(p.쇼핑습관)}<br>안 사는 이유: {E(p.안사는이유)}<br>반응할 혜택: {E(p.반응할혜택)}</div></div>
-<div class="copy">{E(c.채널)} · “{E(c.문구)}”</div>""")
+{f"<p><b>혜택 내용</b> {E(c.혜택내용)}</p>" if c.혜택내용 else ""}<div class="copy">{E(c.채널)} · “{E(c.문구)}”</div>
+{f"<p class='note'>근거: {E(c.근거)}</p>" if c.근거 else ""}""")
 
     # 3. 손익 검증
     P.append("<h2>3. 캠페인 전후 손익 비교</h2><p class='note'>억원·월, 구성비 = 순매출 대비. 총매출 → 순매출(÷1.1) → 상품이익(순매출 × M/G, 공동판촉 시 적용 M/G) "

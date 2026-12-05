@@ -58,8 +58,9 @@ class Persona(BaseModel):
 
 class STP(BaseModel):
     세분화: str = Field(description="연령대·고객 등급(우수/일반)·방문 목적·구매 빈도 축으로")
-    타깃: str
+    타깃: str = Field(description="세분화 축 중 이 상품군에 맞는 세그먼트 하나")
     포지셔닝: str
+    타깃이유: str = Field(default="", description="왜 그 세그먼트를 골랐는지 한 줄")
 
 
 class Campaign(BaseModel):
@@ -70,13 +71,15 @@ class Campaign(BaseModel):
     stp: STP
     가설페르소나: Persona
     혜택유형: BenefitType
-    할인율_퍼센트: float = Field(description="명목 할인율·혜택 비율(%), 3~10. 체험행사는 0")
+    혜택내용: str = Field(default="", description="고객이 실제로 받는 혜택을 한 줄로(예: 50만 원 이상 구매 시 3만 원 상품권)")
+    할인율_퍼센트: float = Field(description="명목 할인율·혜택 비율(%), 3~10. 사은품·포인트도 매출 대비 비용률로 환산. 체험행사는 0")
     예상매출증가율_퍼센트: float = Field(description="캠페인을 안 했을 때 대비 판매량 증가율(%)")
     마케팅비용_억원: float = Field(description="캠페인 광고비. 코드에서 기본값으로 고정됨")
     기간: str
     채널: str
     문구: str = Field(description="알림톡·앱 푸시 문구, 90자 이내, 백화점다운 톤")
-    수정내역: str = Field(default="", description="재제안이면 재무팀 피드백을 어떻게 반영했는지")
+    근거: str = Field(default="", description="이 안을 고른 이유 1~2문장(진단 원인·simulate_campaign 결과 인용)")
+    수정내역: str = Field(default="", description="재제안이면 무엇을 왜 바꿨는지 한 줄")
     진단과의차이: str = Field(default="", description="담당자 목표가 진단 원인과 다를 때 한 문장. 같으면 빈칸")
     기간_주: float = Field(default=0, description="캠페인 기간(주, 1~4, 하루 = 1/7). 0이면 마케팅 설정의 기간. 예산에 맞추려면 줄일 수 있음")
 
@@ -96,6 +99,51 @@ def _get_api_key() -> str | None:
         return st.secrets.get("ANTHROPIC_API_KEY")
     except Exception:
         return None
+
+
+# 도구 input_schema의 속성 이름은 API 규칙상 영문·숫자·_.- 만 허용 → 한글 필드는 영문 키로 보내고 받을 때 되돌림
+TOOL_KEYS = {"캠페인명": "campaign_name", "대상상품군": "category", "진단원인": "diagnosed_cause", "캠페인방향": "direction",
+             "stp": "stp", "가설페르소나": "persona", "혜택유형": "benefit_type", "할인율_퍼센트": "discount_pct",
+             "예상매출증가율_퍼센트": "expected_growth_pct", "마케팅비용_억원": "marketing_cost_eok", "기간": "period",
+             "채널": "channel", "문구": "copy", "수정내역": "revision_note", "진단과의차이": "gap_note", "기간_주": "weeks",
+             "세분화": "segmentation", "타깃": "target", "포지셔닝": "positioning", "이름": "name", "나이": "age", "직업": "job",
+             "쇼핑습관": "shopping_habit", "안사는이유": "reason_not_buying", "반응할혜택": "responsive_benefit",
+             "타깃이유": "target_reason", "혜택내용": "benefit_detail", "근거": "rationale"}
+_TOOL_KEYS_BACK = {v: k for k, v in TOOL_KEYS.items()}
+
+
+def tool_schema(schema: dict) -> dict:
+    """JSON 스키마의 한글 속성 이름을 영문 키로 바꿈(설명 앞에 한글 항목명을 붙여 의미 유지)."""
+    if isinstance(schema, list):
+        return [tool_schema(x) for x in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for k, v in schema.items():
+        if k == "properties" and isinstance(v, dict):
+            props = {}
+            for name, sub in v.items():
+                en = TOOL_KEYS.get(name, name)
+                sub = tool_schema(sub)
+                if en != name and isinstance(sub, dict):
+                    sub = {**sub, "description": f"{name}" + (f". {sub['description']}" if sub.get("description") else "")}
+                    sub.pop("title", None)
+                props[en] = sub
+            out[k] = props
+        elif k == "required" and isinstance(v, list):
+            out[k] = [TOOL_KEYS.get(x, x) for x in v]
+        else:
+            out[k] = tool_schema(v)
+    return out
+
+
+def from_tool_input(x):
+    """도구 입력의 영문 키를 한글 필드 이름으로 되돌림(한글 키는 그대로)."""
+    if isinstance(x, dict):
+        return {_TOOL_KEYS_BACK.get(k, k): from_tool_input(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [from_tool_input(v) for v in x]
+    return x
 
 
 class LLM:
@@ -140,13 +188,13 @@ class LLM:
         tools = [
             {"name": "simulate_campaign",
              "description": "캠페인 조건으로 손익 엔진을 돌려 판정·2개월 증분 영업이익·증가율 상한·손익분기 매출증가율을 받는다. 제출 전에 여러 안을 비교할 때 쓴다.",
-             "input_schema": {"type": "object", "properties": {
+             "input_schema": tool_schema({"type": "object", "properties": {
                  "혜택유형": {"type": "string", "enum": list(allowed or BENEFITS)},
                  "할인율_퍼센트": {"type": "number"}, "예상매출증가율_퍼센트": {"type": "number"},
                  "기간_주": {"type": "number", "description": "1~4주(하루 = 1/7), 생략하면 마케팅 설정 기간"}},
-                 "required": ["혜택유형", "할인율_퍼센트", "예상매출증가율_퍼센트"]}},
+                 "required": ["혜택유형", "할인율_퍼센트", "예상매출증가율_퍼센트"]})},
             {"name": "submit_campaign", "description": "최종 캠페인안을 제출한다. 반드시 마지막에 한 번 호출.",
-             "input_schema": Campaign.model_json_schema()},
+             "input_schema": tool_schema(Campaign.model_json_schema())},
         ]
         messages = [{"role": "user", "content": user}]
         for turn in range(max_turns):
@@ -160,13 +208,13 @@ class LLM:
                     continue
                 if block.name == "submit_campaign":
                     try:
-                        return Campaign.model_validate(block.input)
+                        return Campaign.model_validate(from_tool_input(block.input))
                     except ValidationError as e:
                         results.append({"type": "tool_result", "tool_use_id": block.id, "is_error": True,
                                         "content": f"형식 오류: {e.errors()[:3]}"})
                 elif block.name == "simulate_campaign":
                     try:
-                        out = simulate(block.input)
+                        out = simulate(from_tool_input(block.input))
                         results.append({"type": "tool_result", "tool_use_id": block.id, "content": json.dumps(out, ensure_ascii=False)})
                     except Exception as e:  # noqa: BLE001
                         results.append({"type": "tool_result", "tool_use_id": block.id, "is_error": True, "content": str(e)})
@@ -187,16 +235,18 @@ SYS_DIAG = """너는 {company} 영업전략팀의 매출 진단 담당이다.
 
 SYS_MKT = """너는 {company} 마케팅팀 담당자다. 멤버십 포인트는 {point}. 진단 결과를 받아 STP·가설 페르소나·캠페인안·알림 문구를 만든다.
 규칙:
-- 세분화 축: 연령대, 고객 등급(우수·일반), 방문 목적(선물·자기소비·생필품), 구매 빈도.
-- 페르소나 항목: 이름, 나이, 직업, 쇼핑 습관, 이 상품군을 안 사는 이유, 반응할 혜택. 고객 데이터가 없으므로 상품군 특성 기반 '가설'이다.
-- 캠페인 방향: 원인이 구매건수면 '더 오게 만드는'(방문 유도), 구매단가면 '더 사게 만드는'(객단가 상승) 캠페인.
+- 세분화 축: 연령대, 고객 등급(우수·일반), 방문 목적(선물·자기소비·생필품), 구매 빈도. 이 중 대상 상품군에 맞는 세그먼트 하나를 타깃으로 고르고, 왜 그 세그먼트인지 '타깃이유'에 한 줄로 쓴다.
+- 페르소나 항목: 이름, 나이, 직업, 쇼핑 습관, 이 상품군을 지금 덜 사는 이유, 반응할 만한 혜택. 고객 데이터가 없으므로 STP와 페르소나는 상품군 특성과 업계 상식에 기반한 '가설'이다.
+- 캠페인 방향: 원인이 구매건수면 '더 오게 만드는'(방문 유도: 첫 방문 쿠폰, 주말 방문 혜택, 체험 행사 등), 구매단가면 '더 사게 만드는'(객단가 상승: 금액대별 사은품, 세트 구매 혜택, 상위 라인 제안 등) 캠페인.
 - 혜택: 공동판촉할인(가격할인, 할인 차액 협력사와 50:50 → 적용 M/G 하락)·에누리쿠폰·카드청구할인·사은행사·포인트(매출차감)·체험행사(비할인형, 할인율 0).
 - 판촉 예산 한도가 있으면 판촉비(매출차감액 + 공동판촉 분담액 + 광고비 + 체험행사 운영비)가 예산 안인 안만 제출한다. simulate_campaign 결과의 '판촉비'를 확인한다.
-- 할인율 3~10%. 예상 증가율은 세 상한(일괄 20%, 상품군 변동성×2, 혜택 반응계수×혜택률) 이하여야 하며 simulate_campaign 결과의 '증가율상한'을 참고한다.
+- '혜택내용'에 고객이 받는 혜택을 한 줄로 구체적으로 쓴다. 사은품·포인트도 매출 대비 비용률로 바꿔 할인율(%)에 넣는다.
+- 할인율 3~10%. 예상 증가율은 현실적으로 잡고 부풀리지 않는다. 예상 증가율은 세 상한(일괄 20%, 상품군 변동성×2, 혜택 반응계수×혜택률) 이하여야 하며 simulate_campaign 결과의 '증가율상한'을 참고한다.
 - 캠페인 광고비는 회사 기준으로 고정이라 바꿀 수 없다. 재제안 시 예상 증가율을 직전보다 올리지 않는다.
-- 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중한 톤.
+- 문구: 알림톡·앱 푸시, 90자 이내, 백화점다운 정중하고 세련된 톤. 과장 표현과 느낌표 남발 금지.
+- '근거'에 이 안을 고른 이유를 1~2문장으로 쓴다(진단 원인과 simulate_campaign 결과를 인용).
 - 제출 전에 simulate_campaign으로 2~3개 안을 비교하고, 2개월 증분 영업이익이 가장 크면서 통과하는 안을 submit_campaign으로 제출한다.
-- 재무팀 피드백이 있으면 '고칠 칸'을 반영하고 수정내역에 적는다.
+- 재무팀 피드백이 있으면 '고칠 칸'과 '권장값'을 그대로 반영하고, 할인이 줄어든 만큼 다른 매력(사은품 구성, 한정 혜택, 문구)으로 보완한다. 무엇을 왜 바꿨는지 수정내역에 한 줄로 쓴다.
 - '마케팅 설정(담당자 입력, 반드시 지킴)'이 있으면 목표·타깃·채널·혜택 범위·시즌을 벗어나지 않는다. 채널과 혜택 유형은 허용 목록 안에서만 고른다.
 - 담당자 목표와 진단 원인이 다르면(예: 진단은 구매단가 문제, 목표는 신규 고객 유입) 담당자 목표를 따르고, 수정내역이 아닌 '진단과의차이'에 한 문장으로 적는다.
 - 캠페인과제가 '추가 신장'이면 '살리기', '회복' 같은 부진 회복 표현을 쓰지 않는다.
@@ -362,12 +412,12 @@ def _copy(company, cat, cause, bt, d, brief: MarketingBrief | None = None):
         hook = "첫 구매 고객" if brief.goal == "신규 고객 유입" else "오랜만에 방문하신 고객"
     if bt == "체험행사":
         x = f"{cat} {EXPERIENCE.get(cat, '체험 클래스')} 오픈"
-        txt = f"[{company}] " + EXP_COPY.get(cat, "{x}! 이번 달 매장에서 직접 경험해 보세요.").format(x=x)
+        txt = f"[{company}] " + EXP_COPY.get(cat, "{x} — 이번 달 매장에서 직접 경험해 보세요.").format(x=x)
     elif bt == "사은행사":
         txt = f"[{company}] {cat} {hook} 구매 금액의 {d:g}% 상당 사은품 증정. 이번 달 매장에서 만나보세요."
     else:
         label = {"공동판촉할인": "할인", "에누리쿠폰": "할인 쿠폰", "카드청구할인": "카드 청구 할인", "포인트": "포인트 추가 적립"}[bt]
-        txt = f"[{company}] {cat} {hook} {d:g}% {label}! 이번 달 매장에서 만나보세요."
+        txt = f"[{company}] {cat} {hook} {d:g}% {label}. 이번 달 매장에서 만나보세요."
     if brief is not None:
         for w in brief.must:
             if w not in txt:
@@ -376,6 +426,22 @@ def _copy(company, cat, cause, bt, d, brief: MarketingBrief | None = None):
             txt = txt.replace(w, "")
         txt = _tidy(txt)
     return txt
+
+
+def _benefit_detail(cat, cause, bt, d) -> str:
+    hook = "30만 원 이상 구매 시" if cause == "구매단가" else "주말 방문 고객"
+    return {"체험행사": f"{EXPERIENCE.get(cat, '체험 클래스')} 무료 참여(8회 × 20명), 참가 고객 당일 매장 안내",
+            "사은행사": f"{hook} 구매 금액의 {d:g}% 상당 사은품(금액대별)",
+            "공동판촉할인": f"{hook} {d:g}% 할인(할인 차액 협력사와 분담)",
+            "에누리쿠폰": f"{hook} {d:g}% 할인 쿠폰",
+            "카드청구할인": f"{hook} 제휴 카드 {d:g}% 청구 할인",
+            "포인트": f"{hook} 구매 금액의 {d:g}% 포인트 추가 적립"}.get(bt, "")
+
+
+def _target_reason(cat, aim) -> str:
+    josa = "은" if (ord(cat[-1]) - 0xAC00) % 28 else "는"
+    return (f"{cat}{josa} {'객단가' if aim == '구매단가' else '구매고객수'} 둔화가 원인이라 "
+            f"{'한 번에 여러 품목·상위 라인을 살 여지가 큰' if aim == '구매단가' else '방문 빈도를 늘릴 여지가 큰'} 고객층을 고름")
 
 
 def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dict] | None = None,
@@ -403,11 +469,12 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
             tgt = f"{'·'.join(b.ages) or '전 연령'} {'' if b.gender == '전체' else b.gender + ' '}{'·'.join(b.grades) or '일반'} 등급 고객"
         return Campaign(
             캠페인명=name, 대상상품군=cat, 진단원인=cause, 캠페인방향=direction,
-            stp=STP(세분화=seg, 타깃=tgt, 포지셔닝=pos +
+            stp=STP(세분화=seg, 타깃=tgt, 타깃이유=_target_reason(cat, aim), 포지셔닝=pos +
                     (f" · {b.brands}" if b.brands else "")),
-            가설페르소나=persona, 혜택유형=bt, 할인율_퍼센트=d, 예상매출증가율_퍼센트=15.0,
+            가설페르소나=persona, 혜택유형=bt, 혜택내용=_benefit_detail(cat, aim, bt, d), 할인율_퍼센트=d, 예상매출증가율_퍼센트=15.0,
             마케팅비용_억원=b.ad_budget, 기간=("1개월" if b.weeks == 4 else f"{b.weeks}주"), 채널="·".join(b.channels[:2]),
-            문구=_copy(company, cat, aim, bt, d, brief), 진단과의차이=gap_note)
+            문구=_copy(company, cat, aim, bt, d, brief), 진단과의차이=gap_note,
+            근거=f"진단 원인이 {cause}라 {direction.split(' — ')[-1]} 방향. 손익 계산 없이 흔히 내는 '할인 10%' 안을 1차안으로 냄")
     new = prev.model_copy(deep=True)
     notes = []
     for f in fixes or []:
@@ -430,6 +497,10 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
             notes.append(f"예상 증가율 {new.예상매출증가율_퍼센트:g}% → {g * 100:g}%")
             new.예상매출증가율_퍼센트 = round(g * 100, 2)
     new.문구 = _copy(company, cat, b.goal_cause or new.진단원인, new.혜택유형, new.할인율_퍼센트, brief)
+    new.혜택내용 = _benefit_detail(cat, b.goal_cause or new.진단원인, new.혜택유형, new.할인율_퍼센트)
+    if notes:
+        new.근거 = f"재무팀 권장값 반영: {', '.join(notes)}. 할인 대신 " + (
+            "체험으로 방문 동기를 만들어 적용 M/G를 지킴" if new.혜택유형 == "체험행사" else "혜택률을 낮추고 혜택 구성으로 매력을 보완")
     new.수정내역 = "; ".join(notes)
     return new
 
@@ -469,7 +540,7 @@ def to_input(c: Campaign, weeks: int = 4) -> CampaignInput:
 
 def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, max_rejections: int | None = None,
                  log=print, company: str = DEFAULT_COMPANY, client=None,
-                 brief: MarketingBrief | None = None, focus: list[str] | None = None) -> dict:
+                 brief: MarketingBrief | None = None, focus: list[str] | None = None, model: str = MODEL) -> dict:
     max_rej = FIN["max_rejections"] if max_rejections is None else max_rejections
     brief = brief or MarketingBrief()
     allowed = brief.allowed_benefits
@@ -481,8 +552,8 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
         A = replace(A, promo_budget=brief.promo_budget)
     key = _get_api_key()
     use_llm = (bool(key) if use_llm is None else (use_llm and bool(key))) or client is not None
-    llm = LLM(key, client=client, backoff=0.0 if client is not None else 1.0) if use_llm else None
-    mode = f"Claude ({MODEL})" if llm else "오프라인 규칙 기반"
+    llm = LLM(key, model=model, client=client, backoff=0.0 if client is not None else 1.0) if use_llm else None
+    mode = f"Claude ({model})" if llm else "오프라인 규칙 기반"
     fmt = {"company": company, "point": COMPANIES.get(company, {}).get("point", "포인트")}
     sys_diag, sys_mkt, sys_cfo = SYS_DIAG.format(**fmt), SYS_MKT.format(**fmt), SYS_CFO.format(**fmt)
     fallbacks: list[str] = []
@@ -494,8 +565,9 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
         try:
             return fn()
         except Exception as e:  # noqa: BLE001
-            fallbacks.append(f"{stage}: {type(e).__name__} → 규칙 기반으로 대체됨")
-            log(f"  ⚠ {stage} Claude 호출 실패 → 규칙 기반으로 대체됨 ({type(e).__name__})")
+            detail = f"{type(e).__name__}: {str(e)[:160]}"
+            fallbacks.append(f"{stage}: {detail} → 규칙 기반으로 대체됨")
+            log(f"  ⚠ {stage} Claude 호출 실패 → 규칙 기반으로 대체됨 ({detail})")
             return offline()
 
     # ① 진단 코멘트
