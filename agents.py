@@ -497,8 +497,9 @@ def offline_marketer(target: dict, prev: Campaign | None = None, fixes: list[dic
             new.할인율_퍼센트 = round(f["권장값"] * 100, 1)
         elif f["칸"] == "캠페인 기간":
             w = float(f["권장값"])
-            if abs(w - (new.기간_주 or b.weeks)) > 1e-9:
-                notes.append(f"기간 {period_label(new.기간_주 or b.weeks) or '4주'} → {period_label(w) or '4주'}(예산 맞춤)")
+            old_l, new_l = period_label(new.기간_주 or b.weeks) or "4주", period_label(w) or "4주"
+            if old_l != new_l:
+                notes.append(f"기간 {old_l} → {new_l}(예산 맞춤)")
             new.기간_주, new.기간 = w, (period_label(w) or "1개월")
         elif f["칸"] == "예상 매출 증가율":
             g = f["권장값"]                              # 캠페인 기간 기준 증가율 (엔진 상한과 같은 기준)
@@ -683,7 +684,7 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
             bfix = [{"칸": "혜택 유형", "권장값": bl["혜택유형"]}, {"칸": "할인율·혜택 비율", "권장값": bl["할인율"]},
                     {"칸": "캠페인 기간", "권장값": bl["기간"]}, {"칸": "예상 매출 증가율", "권장값": bl["증가율"]}]
             camp = offline_marketer(t, last, bfix, company, brief)
-            camp.수정내역 = f"예산 내 최선안으로 조정: {camp.수정내역}"
+            camp.수정내역 = f"{'예산' if A.promo_budget is not None else '조건'} 내 최선안으로 조정: {camp.수정내역}"
             camp, _ = enforce_rules(camp, last, A, brief)
             ev = evaluate(to_input(camp, brief.weeks), A, vol, allowed=allowed)
             ev["fixes"] = [f for f in ev["fixes"] if f.get("권장값") != "캠페인 보류"]
