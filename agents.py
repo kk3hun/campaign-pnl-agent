@@ -348,6 +348,12 @@ PERSONA_LIB = {
                      안사는이유="매장 방문 시간이 없고 정장 수요가 줄어듦", 반응할혜택="주말 방문 할인·수선 무료"),
     "남성의류": Persona(이름="정민호", 나이=42, 직업="대기업 차장", 쇼핑습관="시즌마다 한 번 몰아서 아우터·정장 구매",
                      안사는이유="필요할 때만 사고 매장 방문이 번거로움", 반응할혜택="구매 금액대별 사은품·포인트 적립"),
+    "여성캐주얼": Persona(이름="윤서아", 나이=29, 직업="마케팅 회사 직장인", 쇼핑습관="SNS·온라인 편집숍에서 트렌드를 보고 주말에 매장 방문",
+                      안사는이유="비슷한 옷을 온라인에서 더 싸게 살 수 있다고 생각함", 반응할혜택="금액대별 사은품·코디 세트 구매 혜택"),
+    "해외유명브랜드": Persona(이름="강현우", 나이=45, 직업="전문직(개원의)", 쇼핑습관="선호 브랜드 매장에 예약 후 방문",
+                        안사는이유="해외 출장·면세점에서 구매하는 경우가 많음", 반응할혜택="프라이빗 예약 상담·멤버십 포인트 적립"),
+    "식품": Persona(이름="오지은", 나이=41, 직업="맞벌이 회사원(중학생 자녀)", 쇼핑습관="주중엔 온라인 장보기, 주말·명절에 백화점 식품관 방문",
+                  안사는이유="일상 장보기는 온라인·대형마트가 더 편하다고 느낌", 반응할혜택="명절 선물 세트 사은품·포인트 적립"),
 }
 DEFAULT_PERSONA = Persona(이름="한도윤", 나이=40, 직업="회사원", 쇼핑습관="주말 백화점 방문", 안사는이유="필요성을 못 느낌",
                           반응할혜택="금액대별 사은품")
@@ -694,8 +700,9 @@ def run_pipeline(diag: Diagnosis, A: Assumptions, use_llm: bool | None = None, m
                                     (" — 손실이므로 실행 여부는 담당자 판단(보류 권장)" if p_ < 0 else "")))
             rounds.append({"round": len(rounds) + 1, "campaign": camp, "eval": ev, "cfo": cfo, "budget_best": True})
             budget_best = ev["verdict"] == "반려"
-            log(f"  {t['대상상품군']} {len(rounds)}안(예산 내 최선): {benefit_label(camp.혜택유형, camp.할인율_퍼센트)}"
-                f" {period_label(camp.기간_주 or brief.weeks)} → 2개월 {eok(p_, 1, True)}")
+            _pl = period_label(camp.기간_주 or brief.weeks)
+            log(f"  {t['대상상품군']} {len(rounds)}안({'예산' if A.promo_budget is not None else '조건'} 내 최선): "
+                f"{benefit_label(camp.혜택유형, camp.할인율_퍼센트)}{' ' + _pl if _pl else ''} → 2개월 {eok(p_, 1, True)}")
         final = rounds[-1]
         passed = final["eval"]["verdict"] != "반려"
         review = [f for f in final["eval"]["fixes"] if _is_review(f)]

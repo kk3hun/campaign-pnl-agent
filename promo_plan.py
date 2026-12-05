@@ -103,7 +103,7 @@ def plan_table(out: dict, A: Assumptions, month: str | None = None) -> pd.DataFr
                 "타깃 고객": c.stp.타깃, "행사 내용": content,
                 "매출 추정": round(sales, 1), "사은 비용 추정(당사 부담)": round(sa, 1), "당사 분담율": share,
                 "에누리 추정": round(enuri, 1), "프로모션비용 계": round(sa + enuri, 1),
-                "광고비·운영비": round(fx, 1),
+                "광고비·시설 투자비": round(fx, 1),
                 "행사 목적": purpose, "평시 매출": round(base, 1), "신장률": gp, "증감액": round(sales - base, 1),
                 "2개월 증분 영업이익(억)": round(v["증분영업이익_2개월"], 2) if i == 0 else None,
                 "판촉비 1억당 증분 매출(억)": round(eff["매출효율"], 2) if i == 0 and eff["매출효율"] else None,

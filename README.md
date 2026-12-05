@@ -2,7 +2,7 @@
 
 산업통상부 「주요 유통업체 매출동향」(2026년 9월호) 백화점 표로 부진 상품군을 찾고,
 백화점 A·B·C 중 선택한 백화점의 한 점포(기본: 3사 평균 점포) 마케팅팀 입장에서 캠페인을 제안한 뒤,
-그 안이 **남는 장사인지 캠페인 전후 손익(2개월 영업이익)으로 검증**하는 AI 에이전트.
+그 안의 **2개월 증분 영업이익을 캠페인 전후 MD 손익으로 계산해 승인·반려를 판정**하는 AI 에이전트.
 기준 미달이면 반려하고, 승인 가능한 대안(고칠 칸·권장값·이유)을 찾아 돌려줘서 마케팅팀 에이전트가 다시 씀 (최대 2회).
 
 ```
@@ -15,10 +15,10 @@
 2. 화면 실행: `streamlit run app.py` → 사이드바에서 백화점 선택 → **분석 실행**
 3. Claude 사용: `.streamlit/secrets.toml.example`을 `secrets.toml`로 복사하고 API 키 입력.
    키가 없으면 같은 형식의 규칙 기반(오프라인) 에이전트로 돌아감
-4. 화면 없이: `python run_cli.py --offline --company 현대백화점` → `output/`에 결과보고서·엑셀
+4. 화면 없이: `python run_cli.py --offline --company "백화점 B"` → `output/`에 결과보고서·엑셀
    - 담당 상품군·마케팅 설정: `python run_cli.py --offline --focus 여성캐주얼,잡화 --goal "신규 고객 유입" --benefits 에누리쿠폰,사은행사 --channels 알림톡,인스타그램`
 5. 새 달 보도자료: `python make_data_excel.py --pdf <PDF 경로>` → 표를 자동 추출해 엑셀 생성
-6. 검산: `python tests/test_finance.py` (40개 — 공식 검산, 우회 차단, PDF 추출, 가짜 Claude로 반려 루프 전체)
+6. 검산: `python tests/test_finance.py` (43개 — 공식 검산, 우회 차단, PDF 추출, 가짜 Claude로 반려 루프 전체)
 
 **배포**: GitHub에 올린 뒤 Streamlit Community Cloud에서 `app.py` 선택, Settings › Secrets에 `ANTHROPIC_API_KEY` 입력.
 

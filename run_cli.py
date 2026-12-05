@@ -22,7 +22,7 @@ if __name__ == "__main__":
     ap.add_argument("--excel", default=str(ROOT / "data" / "백화점_매출동향_2026-09.xlsx"))
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--team", default="")
-    ap.add_argument("--company", default=DEFAULT_COMPANY, choices=list(COMPANIES), help="백화점 A = 롯데백화점 기준")
+    ap.add_argument("--company", default=DEFAULT_COMPANY, choices=list(COMPANIES), help="백화점 A·B·C (익명 표기)")
     ap.add_argument("--focus", default="", help="담당 상품군(쉼표로 구분, 최대 3개). 비우면 AI가 부진 상품군 자동 선정")
     ap.add_argument("--goal", default="AI에게 맡김", choices=MKT_GOALS)
     ap.add_argument("--benefits", default="", help=f"쓸 수 있는 혜택 유형(쉼표). 가능: {','.join(BENEFITS)}")

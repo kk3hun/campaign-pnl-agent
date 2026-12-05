@@ -428,7 +428,7 @@ def best_alternative(camp: CampaignInput, A: Assumptions, rel_volatility=None, a
 
 
 def _alt_label(alt: dict) -> str:
-    base = f"{alt['혜택유형']} {alt['할인율']:.1%}"
+    base = f"{alt['혜택유형']} {round(alt['할인율'] * 100, 1):g}%"
     pl = period_label(alt.get("기간", 4))
     return base + (f" {pl}" if pl else "")
 
@@ -485,7 +485,7 @@ def recommend_fixes(camp: CampaignInput, A: Assumptions, rel_volatility=None, al
             alt_b = best_alternative(camp, replace(A, promo_budget=None), rel_volatility, allowed)
             if alt_b is not None:
                 why += f" (참고: 예산 {eok(math.ceil(_need_budget(camp, A, alt_b)), None)}이면 {_alt_label(alt_b)}로 승인 가능)"
-        return [{"칸": "캠페인 유형", "현재값": camp.benefit_type, "권장값": "캠페인 보류", "이유": why, "예산내최선안": ll}]
+        return [{"칸": "실행 여부", "현재값": camp.benefit_type, "권장값": "캠페인 보류", "이유": why, "예산내최선안": ll}]
     B_, m_ = A.base_for(camp.category), A.margins.get(camp.category, 0.2)
     sp_now = promo_spend(B_, camp.growth, m_, camp.discount,
                          max(camp.marketing_cost, A.marketing_cost), A, camp.benefit_type, camp.frac)["합계"]

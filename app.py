@@ -719,7 +719,7 @@ with tabs[3]:
                 if miss_:
                     st.warning("작성 점검 — " + ", ".join(miss_) + ". 필수 항목이 비면 검토 대상에서 제외될 수 있음 (마케팅 설정에서 보완)")
                 st.dataframe(pt_.style.format({"당사 분담율": "{:.0%}", "신장률": "{:+.1%}", **{k_: "{:,.1f}" for k_ in
-                             ["매출 추정", "사은 비용 추정(당사 부담)", "에누리 추정", "프로모션비용 계", "광고비·운영비", "평시 매출", "증감액"]}},
+                             ["매출 추정", "사은 비용 추정(당사 부담)", "에누리 추정", "프로모션비용 계", "광고비·시설 투자비", "평시 매출", "증감액"]}},
                              na_rep=""), hide_index=True, width="stretch")
         with st.expander("보고서 미리 보기", expanded=True):
             st.iframe(html_doc, height=1500)   # 보고서 미리 보기 (보고서 HTML은 값마다 이스케이프됨)

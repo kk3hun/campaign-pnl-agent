@@ -502,7 +502,7 @@ def test_plan_table_matches_campaign_cost_and_sales():
         assert approx(rows["평시 매출"].sum() / 100, v["기준매출"], 0.01)          # 주차 합 = 월 매출
         sp = v["판촉비내역"]
         assert approx(rows["프로모션비용 계"].sum() / 100, sp["매출차감액"] + sp["공동판촉 분담액"], 0.01)
-        assert approx((rows["프로모션비용 계"].sum() + rows["광고비·운영비"].sum()) / 100, v["판촉비"], 0.01)
+        assert approx((rows["프로모션비용 계"].sum() + rows["광고비·시설 투자비"].sum()) / 100, v["판촉비"], 0.01)
 
 
 def test_plan_table_week_split_and_checks():
